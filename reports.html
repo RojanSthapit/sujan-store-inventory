@@ -408,8 +408,8 @@
         </select>
       </div>
       <label class="check-pill">
-        <input type="checkbox" id="chkSplitSettled" checked onchange="renderAll()" />
-        Split Settled Cash vs Unsettled Receivable
+        <input type="checkbox" id="chkCombineAr" onchange="renderAll()" />
+        Combine Party Receivables into One Row
       </label>
       <label class="check-pill">
         <input type="checkbox" id="chkZeroAccts" onchange="renderAll()" />
@@ -496,9 +496,10 @@
         </div>
 
         <div class="templates-bar">
-          <button class="btn sm" onclick="applyJvTemplate('pay_cp')">💸 Pay Cost Payable (CP)</button>
+          <button class="btn sm" onclick="applyJvTemplate('pay_cp_cash')">💵 Pay CP (Cash)</button>
+          <button class="btn sm" onclick="applyJvTemplate('pay_cp_bank')">🏦 Pay CP (Bank)</button>
+          <button class="btn sm" onclick="applyJvTemplate('settle_ar')">🧾 Receive from Party</button>
           <button class="btn sm" onclick="applyJvTemplate('expense')">🚚 Record Expense</button>
-          <button class="btn sm" onclick="applyJvTemplate('settle_ar')">🏦 Settle Receivable</button>
           <button class="btn sm" onclick="applyJvTemplate('drawings')">👤 Owner Drawings</button>
           <button class="btn sm" onclick="applyJvTemplate('blank')">➕ Blank Multi-line JV</button>
         </div>
@@ -524,8 +525,9 @@
 
         <datalist id="accountSuggestions">
           <option value="Cost Payable (CP — Sold)"></option>
-          <option value="Cash / Bank (Settled Sales)"></option>
-          <option value="Accounts Receivable (Unsettled Sales)"></option>
+          <option value="Cash in Hand"></option>
+          <option value="Bank Account"></option>
+          <option value="Accounts Receivable"></option>
           <option value="Sales Profit"></option>
           <option value="Delivery Expense"></option>
           <option value="Packaging Expense"></option>
@@ -722,6 +724,9 @@
     const JOURNAL_GID = "965671531";
 
     const ACCOUNT_GROUP_MAP = {
+      "Cash in Hand": "Asset",
+      "Bank Account": "Asset",
+      "Accounts Receivable": "Asset",
       "Cash / Bank (Settled Sales)": "Asset",
       "Accounts Receivable (Unsettled Sales)": "Asset",
       "Inventory Purchase": "Asset",
@@ -748,6 +753,8 @@
     let lastLedgerMap = {};
     let lastNetCostPayable = 0;
     let lastUnsettledSp = 0;
+    let openArTotal = 0;
+    let openArParties = [];
 
     function getConfig() {
       return {
@@ -868,6 +875,8 @@
           pan_vat: String(r[14] || "").trim(),
           mobile_no: String(r[15] || "").trim(),
           settle_date: normalizeDateStr(r[16]),
+          payment_mode: String(r[17] || "").trim(),
+          party_details: String(r[18] || "").trim(),
         });
       }
       return out.reverse();
@@ -1092,6 +1101,7 @@
 
     function getAccountGroup(name, explicitType) {
       if (ACCOUNT_GROUP_MAP[name]) return ACCOUNT_GROUP_MAP[name];
+      if (String(name || "").startsWith("Accounts Receivable")) return "Asset";
       if (explicitType && GROUP_ORDER[explicitType]) return explicitType;
       return "Expense";
     }
@@ -1100,7 +1110,7 @@
       checkMissingAutoJvs();
       const { sales, journals, from, to, plat } = getFilteredData();
       lastFilteredJournals = journals;
-      const splitSettled = document.getElementById("chkSplitSettled").checked;
+      const combineAr = document.getElementById("chkCombineAr").checked;
       const showZero = document.getElementById("chkZeroAccts").checked;
 
       const accounts = {};
@@ -1114,12 +1124,12 @@
       }
 
       // Always initialize primary accounts for clarity when zero-balance toggle is used
-      ensureAcct("Cash / Bank (Settled Sales)", "Asset");
-      if (splitSettled) ensureAcct("Accounts Receivable (Unsettled Sales)", "Asset");
+      ensureAcct("Cash in Hand", "Asset");
+      ensureAcct("Bank Account", "Asset");
       ensureAcct("Cost Payable (CP — Sold)", "Liability");
       ensureAcct("Sales Profit", "Income");
 
-      let settledSp = 0, unsettledSp = 0, grossCp = 0, cpPaidViaJv = 0, autoProfit = 0;
+      let cashSales = 0, bankSales = 0, receivableSales = 0, grossCp = 0, cpPaidViaJv = 0, autoProfit = 0;
 
       // Aggregate Journal tab as single source of truth (Auto Sale JVs + Manual JVs)
       journals.forEach(j => {
@@ -1127,13 +1137,14 @@
         const dr = Number(j.debit) || 0;
         const cr = Number(j.credit) || 0;
         const rawAcct = String(j.account || "").trim();
-        const acctName = (!splitSettled && rawAcct === "Accounts Receivable (Unsettled Sales)")
-          ? "Cash / Bank (Settled Sales)"
+        const acctName = (combineAr && rawAcct.startsWith("Accounts Receivable"))
+          ? "Accounts Receivable"
           : rawAcct;
 
         if (isAuto) {
-          if (rawAcct === "Cash / Bank (Settled Sales)") settledSp += (dr - cr);
-          else if (rawAcct === "Accounts Receivable (Unsettled Sales)") unsettledSp += (dr - cr);
+          if (rawAcct === "Cash in Hand") cashSales += (dr - cr);
+          else if (rawAcct === "Bank Account" || rawAcct === "Cash / Bank (Settled Sales)") bankSales += (dr - cr);
+          else if (rawAcct.startsWith("Accounts Receivable")) receivableSales += (dr - cr);
           else if (rawAcct === "Cost Payable (CP — Sold)") grossCp += (cr - dr);
           else if (rawAcct === "Sales Profit") autoProfit += (cr - dr);
         } else if (rawAcct === "Cost Payable (CP — Sold)") {
@@ -1212,10 +1223,15 @@
         : `<span style="color:var(--red);">⚠ Out of Balance by Rs. ${fmtNum(diff)}</span>`;
 
       // Update KPI cards from Journal entries
-      const totSp = settledSp + unsettledSp;
+      const totSp = cashSales + bankSales + receivableSales;
       const netCostPayable = grossCp - cpPaidViaJv;
       lastNetCostPayable = netCostPayable;
-      lastUnsettledSp = unsettledSp;
+
+      openArParties = list
+        .filter(a => a.name.startsWith("Accounts Receivable") && a.tbDr > 0.005)
+        .map(a => ({ name: a.name, amt: a.tbDr }));
+      openArTotal = openArParties.reduce((s, x) => s + x.amt, 0);
+      lastUnsettledSp = openArTotal;
 
       let manIncome = 0, manExpense = 0;
       list.forEach(a => {
@@ -1226,9 +1242,8 @@
       const netProfit = autoProfit + manNetProfitEffect;
 
       document.getElementById("kpiSp").textContent = fmtRs(totSp);
-      document.getElementById("kpiSpSub").textContent = splitSettled
-        ? `Settled: ${fmtRs(settledSp)} • Unsettled: ${fmtRs(unsettledSp)}`
-        : `Combined Cash/Bank (Split toggle OFF)`;
+      document.getElementById("kpiSpSub").textContent =
+        `Cash: ${fmtRs(cashSales)} • Bank: ${fmtRs(bankSales)} • Credit: ${fmtRs(receivableSales)} (Open AR: ${fmtRs(openArTotal)})`;
       document.getElementById("kpiCp").textContent = fmtRs(netCostPayable);
       document.getElementById("kpiCpSub").textContent = `Gross Auto JV CP: ${fmtRs(grossCp)} • Paid via Manual JV: ${fmtRs(cpPaidViaJv)}`;
       document.getElementById("kpiProfit").textContent = fmtRs(netProfit);
@@ -1240,8 +1255,8 @@
       document.getElementById("kpiBalanceSub").textContent = `Dr ${fmtRs(sumTbDr)} = Cr ${fmtRs(sumTbCr)}`;
 
       document.getElementById("jvPayableHint").innerHTML =
-        `Current Net <strong>Cost Payable (CP — Sold)</strong>: <strong>${fmtRs(netCostPayable)}</strong>` +
-        (unsettledSp > 0 ? ` • Unsettled Receivable: <strong>${fmtRs(unsettledSp)}</strong>` : "");
+        `Net <strong>Cost Payable (CP)</strong>: <strong>${fmtRs(netCostPayable)}</strong>` +
+        (openArTotal > 0 ? ` • Open Receivable: <strong>${fmtRs(openArTotal)}</strong> (${openArParties.map(p => `${escHtml(p.name)}: ${fmtRs(p.amt)}`).join(", ")})` : "");
 
       const platNote = plat === "all" ? "All Platforms (Auto Sale JVs + Manual JVs)" : `Platform: ${plat} (Auto Sale JVs only; Manual JVs excluded for platform view)`;
       document.getElementById("tbNote").innerHTML = plat === "all"
@@ -1361,31 +1376,34 @@
     function applyJvTemplate(tpl) {
       document.getElementById("jvNo").value = nextJvNo;
       if (!document.getElementById("jvDate").value) initJvDateToday();
-      if (tpl === "pay_cp") {
+      if (tpl === "pay_cp_cash" || tpl === "pay_cp_bank") {
+        const payAcct = tpl === "pay_cp_cash" ? "Cash in Hand" : "Bank Account";
         const amt = lastNetCostPayable > 0 ? Math.round(lastNetCostPayable * 100) / 100 : "";
-        document.getElementById("jvNarration").value = "Payment for Cost Payable (CP — Sold)";
+        document.getElementById("jvNarration").value = `Payment for Cost Payable (CP — Sold) via ${payAcct}`;
         jvDraftLines = [
           { account: "Cost Payable (CP — Sold)", account_type: "Liability", debit: amt, credit: "", remarks: "CP settled" },
-          { account: "Cash / Bank (Settled Sales)", account_type: "Asset", debit: "", credit: amt, remarks: "Paid cash/bank" },
+          { account: payAcct, account_type: "Asset", debit: "", credit: amt, remarks: `Paid via ${payAcct}` },
         ];
       } else if (tpl === "expense") {
         document.getElementById("jvNarration").value = "Business expense payment";
         jvDraftLines = [
           { account: "Delivery Expense", account_type: "Expense", debit: "", credit: "", remarks: "" },
-          { account: "Cash / Bank (Settled Sales)", account_type: "Asset", debit: "", credit: "", remarks: "" },
+          { account: "Cash in Hand", account_type: "Asset", debit: "", credit: "", remarks: "" },
         ];
       } else if (tpl === "settle_ar") {
-        const amt = lastUnsettledSp > 0 ? Math.round(lastUnsettledSp * 100) / 100 : "";
-        document.getElementById("jvNarration").value = "Customer / Daraz payment settled into bank";
+        const topAr = openArParties[0];
+        const arAcct = topAr ? topAr.name : "Accounts Receivable";
+        const amt = topAr ? Math.round(topAr.amt * 100) / 100 : (lastUnsettledSp > 0 ? Math.round(lastUnsettledSp * 100) / 100 : "");
+        document.getElementById("jvNarration").value = `Payment received from ${arAcct.replace(/^Accounts Receivable\s*—\s*/, "")}`;
         jvDraftLines = [
-          { account: "Cash / Bank (Settled Sales)", account_type: "Asset", debit: amt, credit: "", remarks: "Received in bank" },
-          { account: "Accounts Receivable (Unsettled Sales)", account_type: "Asset", debit: "", credit: amt, remarks: "Receivable cleared" },
+          { account: "Bank Account", account_type: "Asset", debit: amt, credit: "", remarks: "Received in bank" },
+          { account: arAcct, account_type: "Asset", debit: "", credit: amt, remarks: "Receivable settled" },
         ];
       } else if (tpl === "drawings") {
         document.getElementById("jvNarration").value = "Owner cash withdrawal / drawings";
         jvDraftLines = [
           { account: "Owner Drawings", account_type: "Equity", debit: "", credit: "", remarks: "" },
-          { account: "Cash / Bank (Settled Sales)", account_type: "Asset", debit: "", credit: "", remarks: "" },
+          { account: "Cash in Hand", account_type: "Asset", debit: "", credit: "", remarks: "" },
         ];
       } else {
         resetJvForm();
@@ -1411,8 +1429,8 @@
     function onJvLineChange(idx, field, value) {
       const ln = jvDraftLines[idx];
       ln[field] = value;
-      if (field === "account" && ACCOUNT_GROUP_MAP[value]) {
-        ln.account_type = ACCOUNT_GROUP_MAP[value];
+      if (field === "account" && (ACCOUNT_GROUP_MAP[value] || String(value || "").startsWith("Accounts Receivable"))) {
+        ln.account_type = ACCOUNT_GROUP_MAP[value] || "Asset";
         const sel = document.getElementById(`jvType_${idx}`);
         if (sel) sel.value = ln.account_type;
       }

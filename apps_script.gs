@@ -2,7 +2,8 @@
  * Revision History:
  * - 2026-12-04: Added Journal Voucher support (Journal sheet, mode=journal, mode=report_data,
  *               add_journal, delete_journal), Auto JV generation inside add_sale + sync_sold_jvs,
- *               included Sold SettleDate (Col Q) in sales reads & writes,
+ *               Cash / Bank / Receivable (with Party Details in Sold Cols R:S -> Cash in Hand,
+ *               Bank Account, Accounts Receivable — Party), included SettleDate (Col Q),
  *               and fixed add_sale Profit formula (=H-F*D) for multi-quantity sales.
  */
 const INV_ACCESS_PIN = "";
@@ -85,7 +86,7 @@ function invReadSales_() {
   if (!soldSheet) return { sales: [], next_bill_no: 1 };
   const lastRow = soldSheet.getLastRow();
   if (lastRow < 2) return { sales: [], next_bill_no: 1 };
-  const vals = soldSheet.getRange(2, 1, lastRow - 1, 17).getValues();
+  const vals = soldSheet.getRange(2, 1, lastRow - 1, 19).getValues();
   const sales = [];
   let maxBill = 0;
   for (let i = 0; i < vals.length; i++) {
@@ -114,6 +115,8 @@ function invReadSales_() {
       pan_vat: String(r[14] || "").trim(),
       mobile_no: String(r[15] || "").trim(),
       settle_date: invFormatDateCell_(r[16]),
+      payment_mode: String(r[17] || "").trim(),
+      party_details: String(r[18] || "").trim(),
     });
   }
   return { sales: sales.reverse(), next_bill_no: maxBill + 1 };
@@ -136,23 +139,28 @@ function invFindNextJournalRow_(jSheet) {
   return { startRow: startRow, nextJvNo: maxJv + 1 };
 }
 
-function invBuildAutoSaleLines_(jvNo, dateVal, refLabel, settleRemark, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp, createdAt) {
-  const sSp = Math.round((Number(settledSp) || 0) * 100) / 100;
-  const uSp = Math.round((Number(unsettledSp) || 0) * 100) / 100;
+function invBuildAutoSaleLines_(jvNo, dateVal, refLabel, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp, createdAt) {
+  const cSp = Math.round((Number(cashSp) || 0) * 100) / 100;
+  const bSp = Math.round((Number(bankSp) || 0) * 100) / 100;
+  const rSp = Math.round((Number(receivableSp) || 0) * 100) / 100;
   const cp = Math.round((Number(totalCp) || 0) * 100) / 100;
-  const profit = Math.round((sSp + uSp - cp) * 100) / 100;
-  if (sSp === 0 && uSp === 0 && cp === 0) return [];
+  const profit = Math.round((cSp + bSp + rSp - cp) * 100) / 100;
+  if (cSp === 0 && bSp === 0 && rSp === 0 && cp === 0) return [];
 
   const custPart = custName ? (" — " + custName) : "";
   const itemsTxt = (itemSummaries || []).join(", ");
   const narration = "Auto JV — Sale " + refLabel + " (" + (platform || "Office") + ")" + custPart + (itemsTxt ? ": " + itemsTxt : "");
   const rows = [];
 
-  if (sSp > 0) {
-    rows.push([jvNo, dateVal, "Cash / Bank (Settled Sales)", "Asset", sSp, 0, narration, refLabel, settleRemark || "Settled sale", createdAt]);
+  if (cSp > 0) {
+    rows.push([jvNo, dateVal, "Cash in Hand", "Asset", cSp, 0, narration, refLabel, partyDetailsStr || (settleDateStr ? "Cash settled " + settleDateStr : "Cash sale"), createdAt]);
   }
-  if (uSp > 0) {
-    rows.push([jvNo, dateVal, "Accounts Receivable (Unsettled Sales)", "Asset", uSp, 0, narration, refLabel, "Unsettled sale", createdAt]);
+  if (bSp > 0) {
+    rows.push([jvNo, dateVal, "Bank Account", "Asset", bSp, 0, narration, refLabel, partyDetailsStr || (settleDateStr ? "Bank settled " + settleDateStr : "Bank sale"), createdAt]);
+  }
+  if (rSp > 0) {
+    const arAcct = partyName ? ("Accounts Receivable — " + partyName) : "Accounts Receivable";
+    rows.push([jvNo, dateVal, arAcct, "Asset", rSp, 0, narration, refLabel, partyDetailsStr || "Receivable (Credit)", createdAt]);
   }
   if (cp > 0) {
     rows.push([jvNo, dateVal, "Cost Payable (CP — Sold)", "Liability", 0, cp, narration, refLabel, "CP Payable on sale", createdAt]);
@@ -167,11 +175,10 @@ function invBuildAutoSaleLines_(jvNo, dateVal, refLabel, settleRemark, platform,
   return rows;
 }
 
-function invAppendSaleAutoJv_(jSheet, refLabel, soldDateVal, settleDateStr, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp) {
+function invAppendSaleAutoJv_(jSheet, refLabel, soldDateVal, paymentMode, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp) {
   const createdAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
   const pos = invFindNextJournalRow_(jSheet);
-  const settleRemark = settleDateStr ? ("Settled " + settleDateStr) : "";
-  const rows = invBuildAutoSaleLines_(pos.nextJvNo, soldDateVal, refLabel, settleRemark, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp, createdAt);
+  const rows = invBuildAutoSaleLines_(pos.nextJvNo, soldDateVal, refLabel, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp, createdAt);
   if (!rows.length) return 0;
   jSheet.getRange(pos.startRow, 1, rows.length, 10).setValues(rows);
   return pos.nextJvNo;
@@ -473,6 +480,23 @@ function doPost(e) {
     const panVat = String(payload.pan_vat || "").trim();
     const mobileNo = String(payload.mobile_no || "").trim();
 
+    let paymentMode = String(payload.payment_mode || "").trim();
+    if (!["Cash", "Bank", "Receivable"].includes(paymentMode)) {
+      if (!settleDateStr) paymentMode = "Receivable";
+      else if (platform.toLowerCase() === "office" || darazCode.toLowerCase().indexOf("cash") !== -1) paymentMode = "Cash";
+      else paymentMode = "Bank";
+    }
+    const partyName = String(payload.party_name || custName || (platform === "Daraz" ? "Daraz" : "Customer")).trim();
+    const paymentRef = String(payload.payment_ref || "").trim();
+    const detailParts = [
+      partyName,
+      mobileNo ? ("Mob: " + mobileNo) : "",
+      custAddr,
+      panVat ? ("PAN: " + panVat) : "",
+      paymentRef || darazCode,
+    ].filter(Boolean);
+    const partyDetailsStr = detailParts.join(" | ");
+
     let totalSp = 0;
     let totalCp = 0;
     const itemSummaries = [];
@@ -491,7 +515,7 @@ function doPost(e) {
       totalCp += Math.round(cp * qty * 100) / 100;
       itemSummaries.push(((code ? code + " " : "") + name + " x" + qty).trim());
 
-      soldSheet.getRange(r, 1, 1, 17).setValues([[
+      soldSheet.getRange(r, 1, 1, 19).setValues([[
         billNo,
         code,
         name,
@@ -509,16 +533,33 @@ function doPost(e) {
         panVat,
         mobileNo,
         settleDateVal,
+        paymentMode,
+        partyDetailsStr,
       ]]);
     }
 
     const jSheet = invGetOrCreateJournalSheet_();
     const refLabel = billNo > 0 ? ("Bill #" + billNo) : ("Sold Row #" + targetRow);
-    const settledSp = settleDateStr ? totalSp : 0;
-    const unsettledSp = settleDateStr ? 0 : totalSp;
-    const createdJvNo = invAppendSaleAutoJv_(jSheet, refLabel, soldDate, settleDateStr, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp);
+    const cashSp = paymentMode === "Cash" ? totalSp : 0;
+    const bankSp = paymentMode === "Bank" ? totalSp : 0;
+    const receivableSp = paymentMode === "Receivable" ? totalSp : 0;
+    const debitAcctUsed = paymentMode === "Cash"
+      ? "Cash in Hand"
+      : (paymentMode === "Bank" ? "Bank Account" : ("Accounts Receivable — " + partyName));
+    const createdJvNo = invAppendSaleAutoJv_(
+      jSheet, refLabel, soldDate, paymentMode, partyName, partyDetailsStr,
+      settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp
+    );
 
-    return invJsonOut_({ ok: true, bill_no: billNo, jv_no: createdJvNo, start_row: targetRow, count: items.length });
+    return invJsonOut_({
+      ok: true,
+      bill_no: billNo,
+      jv_no: createdJvNo,
+      payment_mode: paymentMode,
+      debit_account: debitAcctUsed,
+      start_row: targetRow,
+      count: items.length,
+    });
   }
 
   if (action === "sync_sold_jvs") {
@@ -532,7 +573,7 @@ function doPost(e) {
 
     const lastSoldRow = soldSheet ? soldSheet.getLastRow() : 1;
     if (lastSoldRow < 2) return invJsonOut_({ ok: true, created_jvs: 0, created_rows: 0 });
-    const vals = soldSheet.getRange(2, 1, lastSoldRow - 1, 17).getValues();
+    const vals = soldSheet.getRange(2, 1, lastSoldRow - 1, 19).getValues();
     const groupsMap = {};
     const groupKeys = [];
 
@@ -553,7 +594,19 @@ function doPost(e) {
       const sDateStr = invFormatDateCell_(r[9]);
       const settleStr = invFormatDateCell_(r[16]);
       const plat = String(r[10] || "").trim() || "Office";
+      const darazCode = String(r[11] || "").trim();
       const cust = String(r[12] || "").trim();
+      const addr = String(r[13] || "").trim();
+      const pan = String(r[14] || "").trim();
+      const mob = String(r[15] || "").trim();
+      let pMode = String(r[17] || "").trim();
+      if (!["Cash", "Bank", "Receivable"].includes(pMode)) {
+        if (!settleStr) pMode = "Receivable";
+        else if (plat.toLowerCase() === "office" || darazCode.toLowerCase().indexOf("cash") !== -1) pMode = "Cash";
+        else pMode = "Bank";
+      }
+      const pName = cust || plat || "Customer";
+      const pDetails = String(r[18] || "").trim() || [pName, mob ? ("Mob: " + mob) : "", addr, pan ? ("PAN: " + pan) : "", darazCode].filter(Boolean).join(" | ");
       const itemLbl = ((code ? code + " " : "") + name + " x" + qty).trim();
 
       if (!groupsMap[refLabel]) {
@@ -563,8 +616,11 @@ function doPost(e) {
           dateVal: sDateStr ? new Date(sDateStr + "T00:00:00") : new Date(),
           platform: plat,
           custName: cust,
-          settledSp: 0,
-          unsettledSp: 0,
+          partyName: pName,
+          partyDetails: pDetails,
+          cashSp: 0,
+          bankSp: 0,
+          receivableSp: 0,
           totalCp: 0,
           items: [],
           settleDates: {},
@@ -572,12 +628,10 @@ function doPost(e) {
         groupKeys.push(refLabel);
       }
       const g = groupsMap[refLabel];
-      if (settleStr) {
-        g.settledSp = Math.round((g.settledSp + sp) * 100) / 100;
-        g.settleDates[settleStr] = true;
-      } else {
-        g.unsettledSp = Math.round((g.unsettledSp + sp) * 100) / 100;
-      }
+      if (settleStr) g.settleDates[settleStr] = true;
+      if (pMode === "Cash") g.cashSp = Math.round((g.cashSp + sp) * 100) / 100;
+      else if (pMode === "Bank") g.bankSp = Math.round((g.bankSp + sp) * 100) / 100;
+      else g.receivableSp = Math.round((g.receivableSp + sp) * 100) / 100;
       g.totalCp = Math.round((g.totalCp + cp) * 100) / 100;
       g.items.push(itemLbl);
     }
@@ -598,8 +652,8 @@ function doPost(e) {
     for (let i = 0; i < sortedGroups.length; i++) {
       const g = sortedGroups[i];
       const sdKeys = Object.keys(g.settleDates).sort();
-      const settleRemark = sdKeys.length ? ("Settled " + sdKeys.join(", ")) : "";
-      const jRows = invBuildAutoSaleLines_(nextJv, g.dateVal, g.ref, settleRemark, g.platform, g.custName, g.items, g.settledSp, g.unsettledSp, g.totalCp, createdAt);
+      const settleStr = sdKeys.join(", ");
+      const jRows = invBuildAutoSaleLines_(nextJv, g.dateVal, g.ref, g.partyName, g.partyDetails, settleStr, g.platform, g.custName, g.items, g.cashSp, g.bankSp, g.receivableSp, g.totalCp, createdAt);
       if (jRows.length) {
         batchRows = batchRows.concat(jRows);
         nextJv++;

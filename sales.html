@@ -117,6 +117,55 @@
       font-size: 12px;
     }
 
+    .pm-section {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin: 8px 0 10px;
+    }
+    .pm-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .pm-btn {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+    .pm-btn:hover { background: #f1f5f9; }
+    .pm-btn.active { border-color: var(--blue); background: #eff6ff; color: #1d4ed8; }
+    .pm-btn.active[data-pm="Cash"] { border-color: var(--green); background: #dcfce7; color: #15803d; }
+    .pm-btn.active[data-pm="Receivable"] { border-color: #d97706; background: #fef3c7; color: #92400e; }
+    .party-box {
+      display: none;
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      border-radius: 8px;
+      padding: 10px;
+      margin-top: 8px;
+    }
+    .party-box.open { display: block; }
+    .jv-preview-box {
+      background: #f5f3ff;
+      border: 1px solid #ddd6fe;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-top: 10px;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .jv-preview-box strong.dr { color: #1d4ed8; }
+    .jv-preview-box strong.cr { color: #b91c1c; }
+
     /* Recent Sales Table */
     .sales-scroll { max-height: 300px; overflow: auto; margin-top: 10px; }
     table.sales-hist { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -346,7 +395,7 @@
         <div class="grid-2">
           <div class="field">
             <label>Invoice To (Customer Name)</label>
-            <input type="text" id="custName" placeholder="e.g. Neha Kumari Ray" oninput="renderInvoice()" />
+            <input type="text" id="custName" placeholder="e.g. Neha Kumari Ray" oninput="onCustomerNameInput()" />
           </div>
           <div class="field">
             <label>Customer Mobile No (optional)</label>
@@ -364,7 +413,33 @@
           </div>
           <div class="field">
             <label>Daraz Code (optional)</label>
-            <input type="text" id="darazCode" placeholder="e.g. NPDZR7AGKZ-2026-046" />
+            <input type="text" id="darazCode" placeholder="e.g. NPDZR7AGKZ-2026-046" oninput="renderInvoice()" />
+          </div>
+        </div>
+
+        <!-- Payment Mode & Party Details for Auto-JV -->
+        <div class="pm-section">
+          <div style="font-size:12px; font-weight:700; color:var(--muted); margin-bottom:6px;">
+            Payment Mode (Posts Auto JV to Google Sheet)
+          </div>
+          <div class="pm-bar">
+            <button type="button" class="pm-btn" data-pm="Cash" onclick="setPaymentMode('Cash', true)">💵 Cash</button>
+            <button type="button" class="pm-btn" data-pm="Bank" onclick="setPaymentMode('Bank', true)">🏦 Bank / QR</button>
+            <button type="button" class="pm-btn" data-pm="Receivable" onclick="setPaymentMode('Receivable', true)">🧾 Receivable (Party)</button>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>Payment / Bank / Due Note (optional)</label>
+            <input type="text" id="paymentRef" placeholder="e.g. Fonepay / Siddhartha Bank / Paid in Cash / Due in 7 days" oninput="renderInvoice()" />
+          </div>
+          <div class="party-box" id="partyBox">
+            <div style="display:flex; gap:8px; align-items:flex-end;">
+              <div class="field" style="flex:1; margin-bottom:0;">
+                <label style="color:#92400e;">Receivable Party Name *</label>
+                <input type="text" id="partyName" placeholder="e.g. Customer / Party Name or Daraz" oninput="onPartyNameInput()" />
+              </div>
+              <button type="button" id="useDarazBtn" class="btn" style="font-size:12px; padding:7px 10px;" onclick="useDarazParty()">Use &quot;Daraz&quot;</button>
+            </div>
+            <div id="partyDetailsSummary" style="font-size:11.5px; color:#78350f; margin-top:6px;"></div>
           </div>
         </div>
 
@@ -390,6 +465,10 @@
           </thead>
           <tbody id="lineItemsBody"></tbody>
         </table>
+
+        <div class="jv-preview-box" id="liveJvPreview">
+          <strong>📒 Auto-JV Preview:</strong> Add items above to preview accounting entry.
+        </div>
 
         <div style="display:flex; flex-wrap:wrap; gap:10px; justify-content:flex-end; margin-top:12px;">
           <button class="btn" onclick="resetForm()">↺ New Blank Bill</button>
@@ -443,6 +522,7 @@
           <div class="tag">INVOICE</div>
           <div><strong>Invoice No:</strong> <span id="vBillNo">-</span></div>
           <div><strong>Invoice Date:</strong> <span id="vDate">-</span></div>
+          <div><strong>Payment:</strong> <span id="vPayMode">Cash</span></div>
         </div>
       </div>
 
@@ -531,6 +611,9 @@
     let products = [];
     let allSales = [];
     let lineItems = [];
+    let currentPaymentMode = "Receivable";
+    let paymentModeManuallyChosen = false;
+    let partyNameManuallyEdited = false;
 
     function getConfig() {
       return {
@@ -706,6 +789,17 @@
       document.getElementById("custMobile").value = first.mobile_no || "";
       document.getElementById("custAddress").value = first.customer_address || "";
       document.getElementById("custPan").value = first.pan_vat || "";
+
+      let mode = first.payment_mode || "";
+      if (!["Cash", "Bank", "Receivable"].includes(mode)) {
+        if (!first.settle_date) mode = "Receivable";
+        else if ((first.platform || "").toLowerCase() === "office") mode = "Cash";
+        else mode = "Bank";
+      }
+      const pDetails = String(first.party_details || "");
+      document.getElementById("partyName").value = (pDetails ? pDetails.split(" | ")[0] : "") || first.customer_name || "";
+      partyNameManuallyEdited = Boolean(document.getElementById("partyName").value);
+      setPaymentMode(mode, false);
       lineItems = matched.map(m => {
         const prod = products.find(p => p.code === m.code);
         const unit = m.daraz || (m.qty ? Math.round((m.sp / m.qty) * 100) / 100 : m.sp);
@@ -807,12 +901,18 @@
 
       const tbody = document.getElementById("vItemsBody");
       let total = 0;
+      let totalCp = 0;
+      let totalSp = 0;
       if (!lineItems.length) {
         tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#64748b;">No items added</td></tr>';
       } else {
         tbody.innerHTML = lineItems.map((it, i) => {
-          const amt = (Number(it.qty) || 0) * (Number(it.unitPrice) || 0);
+          const qty = Number(it.qty) || 0;
+          const unit = Number(it.unitPrice) || 0;
+          const amt = qty * unit;
           total += amt;
+          totalCp += (Number(it.cp) || 0) * qty;
+          totalSp += Number(it.sp) || 0;
           return `
             <tr>
               <td>${i + 1}</td>
@@ -830,6 +930,91 @@
         `;
       }
       document.getElementById("vWords").textContent = numberToWords(total);
+      document.getElementById("vPayMode").textContent = currentPaymentMode === "Receivable" ? "Credit / Receivable" : currentPaymentMode;
+
+      // Update party details summary & Live Auto-JV Preview
+      const plat = document.getElementById("soldPlatform").value;
+      const party = (document.getElementById("partyName").value.trim() || document.getElementById("custName").value.trim() || (plat === "Daraz" ? "Daraz" : ""));
+      const pRef = document.getElementById("paymentRef").value.trim();
+      const dCode = document.getElementById("darazCode").value.trim();
+      const detailsList = [
+        mob ? `Mob: ${mob}` : "",
+        document.getElementById("custAddress").value.trim(),
+        pan ? `PAN: ${pan}` : "",
+        pRef || dCode,
+      ].filter(Boolean);
+      const pSummaryEl = document.getElementById("partyDetailsSummary");
+      if (pSummaryEl) {
+        pSummaryEl.textContent = detailsList.length
+          ? `Party Details saved to Sheet & JV: ${party || "(Enter party name)"} | ${detailsList.join(" | ")}`
+          : "Customer Mobile, Address, and PAN/VAT entered above are automatically saved as Party Details.";
+      }
+
+      const darazBtn = document.getElementById("useDarazBtn");
+      if (darazBtn) darazBtn.style.display = plat === "Daraz" ? "inline-block" : "none";
+
+      const drAcct = currentPaymentMode === "Cash"
+        ? "Cash in Hand"
+        : (currentPaymentMode === "Bank"
+          ? "Bank Account"
+          : `Accounts Receivable — ${party || "(Enter Party Name)"}`);
+      const profit = totalSp - totalCp;
+      const jvBox = document.getElementById("liveJvPreview");
+      if (!lineItems.length) {
+        jvBox.innerHTML = `<strong>📒 Auto-JV Preview (${currentPaymentMode}):</strong> Debit <strong>${drAcct}</strong> — Add items above to preview amounts.`;
+      } else {
+        const fmt = n => (Number(n) || 0).toFixed(2);
+        const profLine = profit >= 0
+          ? `<span style="margin-left:10px;"><strong class="cr">Cr.</strong> Sales Profit: <strong>Rs. ${fmt(profit)}</strong></span>`
+          : `<span style="margin-left:10px;"><strong class="dr">Dr.</strong> Sales Profit (Loss): <strong>Rs. ${fmt(Math.abs(profit))}</strong></span>`;
+        jvBox.innerHTML = `
+          <div><strong>📒 Auto-JV Preview (Posts on Save → <code>Journal</code> Tab):</strong></div>
+          <div>
+            <strong class="dr">Dr.</strong> <strong>${drAcct}</strong>: <strong>Rs. ${fmt(totalSp)}</strong>
+            <span style="margin-left:10px;"><strong class="cr">Cr.</strong> Cost Payable (CP — Sold): <strong>Rs. ${fmt(totalCp)}</strong></span>
+            ${profLine}
+          </div>
+        `;
+      }
+    }
+
+    function onCustomerNameInput() {
+      if (!partyNameManuallyEdited) {
+        document.getElementById("partyName").value = document.getElementById("custName").value;
+      }
+      renderInvoice();
+    }
+
+    function onPartyNameInput() {
+      partyNameManuallyEdited = Boolean(document.getElementById("partyName").value.trim());
+      renderInvoice();
+    }
+
+    function useDarazParty() {
+      document.getElementById("partyName").value = "Daraz";
+      partyNameManuallyEdited = true;
+      renderInvoice();
+    }
+
+    function setPaymentMode(mode, isUserClick) {
+      currentPaymentMode = mode;
+      if (isUserClick) paymentModeManuallyChosen = true;
+      document.querySelectorAll(".pm-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.pm === mode);
+      });
+      document.getElementById("partyBox").classList.toggle("open", mode === "Receivable");
+      const settleEl = document.getElementById("settleDate");
+      if (mode === "Receivable") {
+        settleEl.value = "";
+        if (!document.getElementById("partyName").value.trim()) {
+          const cust = document.getElementById("custName").value.trim();
+          const plat = document.getElementById("soldPlatform").value;
+          document.getElementById("partyName").value = cust || (plat === "Daraz" ? "Daraz" : "");
+        }
+      } else if (!settleEl.value) {
+        settleEl.value = document.getElementById("soldDate").value || new Date().toISOString().slice(0, 10);
+      }
+      renderInvoice();
     }
 
     async function saveSale(andPrint) {
@@ -837,15 +1022,25 @@
         alert("Please add at least one item.");
         return;
       }
+      const plat = document.getElementById("soldPlatform").value;
+      const partyName = document.getElementById("partyName").value.trim() || document.getElementById("custName").value.trim();
+      if (currentPaymentMode === "Receivable" && !partyName) {
+        alert("Please enter the Receivable Party Name (or Customer Name) before posting.");
+        document.getElementById("partyName").focus();
+        return;
+      }
       const cfg = getConfig();
-      showToast("Saving sale to Sold tab...");
+      showToast("Saving sale & posting Auto JV...");
       const payload = {
         action: "add_sale",
         pin: cfg.pin,
         bill_no: Number(document.getElementById("billNo").value) || 0,
         sold_date: document.getElementById("soldDate").value,
         settle_date: document.getElementById("settleDate").value,
-        platform: document.getElementById("soldPlatform").value,
+        payment_mode: currentPaymentMode,
+        party_name: partyName,
+        payment_ref: document.getElementById("paymentRef").value.trim(),
+        platform: plat,
         daraz_code: document.getElementById("darazCode").value.trim(),
         customer_name: document.getElementById("custName").value.trim(),
         customer_address: document.getElementById("custAddress").value.trim(),
@@ -870,18 +1065,20 @@
         showToast("Error: " + out.error);
         return;
       }
-      showToast(`Saved Bill #${out.bill_no}${out.jv_no ? " & Auto JV-" + out.jv_no : ""} (${out.count} item(s))`);
+      const acctInfo = out.debit_account ? ` → ${out.debit_account}` : "";
+      showToast(`Saved Bill #${out.bill_no}${out.jv_no ? " & Auto JV-" + out.jv_no : ""}${acctInfo}`);
       await loadSales();
       if (andPrint) window.print();
     }
 
     function onPlatformChange() {
       const plat = document.getElementById("soldPlatform").value;
-      const settleEl = document.getElementById("settleDate");
-      if (plat === "Office" && !settleEl.value) {
-        settleEl.value = document.getElementById("soldDate").value || new Date().toISOString().slice(0, 10);
-      } else if (plat === "Daraz") {
-        settleEl.value = "";
+      if (!paymentModeManuallyChosen) {
+        if (plat === "Office") setPaymentMode("Cash", false);
+        else if (plat === "Daraz") setPaymentMode("Receivable", false);
+        else setPaymentMode("Bank", false);
+      } else {
+        renderInvoice();
       }
     }
 
@@ -893,9 +1090,12 @@
       document.getElementById("custAddress").value = "";
       document.getElementById("custPan").value = "";
       document.getElementById("darazCode").value = "";
-      const plat = document.getElementById("soldPlatform").value;
-      document.getElementById("settleDate").value = plat === "Daraz" ? "" : (document.getElementById("soldDate").value || new Date().toISOString().slice(0, 10));
+      document.getElementById("paymentRef").value = "";
+      document.getElementById("partyName").value = "";
+      paymentModeManuallyChosen = false;
+      partyNameManuallyEdited = false;
       lineItems = [];
+      onPlatformChange();
       renderLineEditor();
       renderInvoice();
     }
