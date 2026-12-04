@@ -1,6 +1,13 @@
+/**
+ * Revision History:
+ * - 2026-12-04: Added Journal Voucher support (Journal sheet, mode=journal, mode=report_data,
+ *               add_journal, delete_journal), included Sold SettleDate (Col Q) in sales reads,
+ *               and fixed add_sale Profit formula (=H-F*D) for multi-quantity sales.
+ */
 const INV_ACCESS_PIN = "";
 const INV_SHEET_NAME = "Sheet1";
 const INV_SOLD_SHEET_NAME = "Sold";
+const INV_JOURNAL_SHEET_NAME = "Journal";
 const INV_DRIVE_FOLDER_ID = "1-4hk_FmRbfv6MCCA2LWbcdBhT7dkduq8";
 
 function invCheckPin_(pin) {
@@ -50,6 +57,103 @@ function invNormalizeDriveUrl_(url) {
   return s;
 }
 
+function invFormatDateCell_(val) {
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd");
+  }
+  return String(val || "").trim();
+}
+
+function invGetOrCreateJournalSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let jSheet = ss.getSheetByName(INV_JOURNAL_SHEET_NAME);
+  if (!jSheet) {
+    jSheet = ss.insertSheet(INV_JOURNAL_SHEET_NAME);
+    jSheet.getRange(1, 1, 1, 10).setValues([[
+      "JV No", "Date", "Account Head", "Account Type", "Debit", "Credit",
+      "Narration", "Ref No", "Line Remarks", "Created At"
+    ]]);
+    jSheet.setFrozenRows(1);
+    jSheet.getRange(1, 1, 1, 10).setFontWeight("bold");
+  }
+  return jSheet;
+}
+
+function invReadSales_() {
+  const soldSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(INV_SOLD_SHEET_NAME);
+  if (!soldSheet) return { sales: [], next_bill_no: 1 };
+  const lastRow = soldSheet.getLastRow();
+  if (lastRow < 2) return { sales: [], next_bill_no: 1 };
+  const vals = soldSheet.getRange(2, 1, lastRow - 1, 17).getValues();
+  const sales = [];
+  let maxBill = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    const billNo = Number(r[0]) || 0;
+    const code = String(r[1] || "").trim();
+    const name = String(r[2] || "").trim();
+    if (!code && !name) continue;
+    if (billNo > maxBill) maxBill = billNo;
+    sales.push({
+      row: i + 2,
+      bill_no: billNo || String(r[0] || ""),
+      code: code,
+      name: name,
+      qty: Number(r[3]) || 1,
+      daraz: Number(r[4]) || 0,
+      cp: Number(r[5]) || 0,
+      es_prof: Number(r[6]) || 0,
+      sp: Number(r[7]) || 0,
+      profit: Number(r[8]) || 0,
+      sold_date: invFormatDateCell_(r[9]),
+      platform: String(r[10] || "").trim(),
+      daraz_code: String(r[11] || "").trim(),
+      customer_name: String(r[12] || "").trim(),
+      customer_address: String(r[13] || "").trim(),
+      pan_vat: String(r[14] || "").trim(),
+      mobile_no: String(r[15] || "").trim(),
+      settle_date: invFormatDateCell_(r[16]),
+    });
+  }
+  return { sales: sales.reverse(), next_bill_no: maxBill + 1 };
+}
+
+function invReadJournals_() {
+  const jSheet = invGetOrCreateJournalSheet_();
+  const lastRow = jSheet.getLastRow();
+  if (lastRow < 2) return { journals: [], next_jv_no: 1 };
+  const vals = jSheet.getRange(2, 1, lastRow - 1, 10).getValues();
+  const journals = [];
+  let maxJv = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    const jvNo = Number(r[0]) || 0;
+    const account = String(r[2] || "").trim();
+    if (!jvNo && !account) continue;
+    if (jvNo > maxJv) maxJv = jvNo;
+    let createdStr = "";
+    if (r[9] instanceof Date) {
+      createdStr = Utilities.formatDate(r[9], Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+    } else {
+      createdStr = String(r[9] || "").trim();
+    }
+    journals.push({
+      row: i + 2,
+      jv_no: jvNo || String(r[0] || ""),
+      date: invFormatDateCell_(r[1]),
+      account: account,
+      account_type: String(r[3] || "").trim(),
+      debit: Number(r[4]) || 0,
+      credit: Number(r[5]) || 0,
+      narration: String(r[6] || "").trim(),
+      ref_no: String(r[7] || "").trim(),
+      remarks: String(r[8] || "").trim(),
+      created_at: createdStr,
+    });
+  }
+  return { journals: journals, next_jv_no: maxJv + 1 };
+}
+
 function doGet(e) {
   const pin = (e && e.parameter && e.parameter.pin) || "";
   if (!invCheckPin_(pin)) {
@@ -58,46 +162,25 @@ function doGet(e) {
 
   const mode = (e && e.parameter && e.parameter.mode) || "products";
   if (mode === "sales") {
-    const soldSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(INV_SOLD_SHEET_NAME);
-    const lastRow = soldSheet.getLastRow();
-    if (lastRow < 2) return invJsonOut_({ ok: true, sales: [], next_bill_no: 1 });
-    const vals = soldSheet.getRange(2, 1, lastRow - 1, 16).getValues();
-    const sales = [];
-    let maxBill = 0;
-    for (let i = 0; i < vals.length; i++) {
-      const r = vals[i];
-      const billNo = Number(r[0]) || 0;
-      const code = String(r[1] || "").trim();
-      const name = String(r[2] || "").trim();
-      if (!code && !name) continue;
-      if (billNo > maxBill) maxBill = billNo;
-      let dateStr = "";
-      if (r[9] instanceof Date) {
-        dateStr = Utilities.formatDate(r[9], Session.getScriptTimeZone(), "yyyy-MM-dd");
-      } else {
-        dateStr = String(r[9] || "").trim();
-      }
-      sales.push({
-        row: i + 2,
-        bill_no: billNo || String(r[0] || ""),
-        code: code,
-        name: name,
-        qty: Number(r[3]) || 1,
-        daraz: Number(r[4]) || 0,
-        cp: Number(r[5]) || 0,
-        es_prof: Number(r[6]) || 0,
-        sp: Number(r[7]) || 0,
-        profit: Number(r[8]) || 0,
-        sold_date: dateStr,
-        platform: String(r[10] || "").trim(),
-        daraz_code: String(r[11] || "").trim(),
-        customer_name: String(r[12] || "").trim(),
-        customer_address: String(r[13] || "").trim(),
-        pan_vat: String(r[14] || "").trim(),
-        mobile_no: String(r[15] || "").trim(),
-      });
-    }
-    return invJsonOut_({ ok: true, sales: sales.reverse(), next_bill_no: maxBill + 1 });
+    const salesData = invReadSales_();
+    return invJsonOut_({ ok: true, sales: salesData.sales, next_bill_no: salesData.next_bill_no });
+  }
+
+  if (mode === "journal") {
+    const jData = invReadJournals_();
+    return invJsonOut_({ ok: true, journals: jData.journals, next_jv_no: jData.next_jv_no });
+  }
+
+  if (mode === "report_data") {
+    const salesData = invReadSales_();
+    const jData = invReadJournals_();
+    return invJsonOut_({
+      ok: true,
+      sales: salesData.sales,
+      next_bill_no: salesData.next_bill_no,
+      journals: jData.journals,
+      next_jv_no: jData.next_jv_no,
+    });
   }
 
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(INV_SHEET_NAME);
@@ -345,7 +428,7 @@ function doPost(e) {
         cp,
         `=E${r}-F${r}`,
         sp,
-        `=H${r}-F${r}`,
+        `=H${r}-F${r}*D${r}`,
         soldDate,
         platform,
         darazCode,
@@ -356,6 +439,95 @@ function doPost(e) {
       ]]);
     }
     return invJsonOut_({ ok: true, bill_no: billNo, start_row: targetRow, count: items.length });
+  }
+
+  if (action === "add_journal") {
+    const jSheet = invGetOrCreateJournalSheet_();
+    const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
+    const validLines = [];
+    let totalDr = 0;
+    let totalCr = 0;
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const ln = rawLines[i] || {};
+      const account = String(ln.account || "").trim();
+      const dr = Math.round((Number(ln.debit) || 0) * 100) / 100;
+      const cr = Math.round((Number(ln.credit) || 0) * 100) / 100;
+      if (dr < 0 || cr < 0) {
+        return invJsonOut_({ ok: false, error: "Debit and Credit amounts cannot be negative" });
+      }
+      if (!account) continue;
+      if (dr === 0 && cr === 0) continue;
+      totalDr += dr;
+      totalCr += cr;
+      validLines.push({
+        account: account,
+        account_type: String(ln.account_type || "Expense").trim() || "Expense",
+        debit: dr,
+        credit: cr,
+        remarks: String(ln.remarks || "").trim(),
+      });
+    }
+
+    if (validLines.length < 2) {
+      return invJsonOut_({ ok: false, error: "Journal voucher needs at least 2 valid lines (Debit and Credit)" });
+    }
+    if (totalDr <= 0 || Math.abs(totalDr - totalCr) > 0.01) {
+      return invJsonOut_({ ok: false, error: "Journal voucher is not balanced (Total Debit must equal Total Credit)" });
+    }
+
+    const lastRow = Math.max(1, jSheet.getLastRow());
+    const colA = lastRow > 1 ? jSheet.getRange(2, 1, lastRow - 1, 1).getValues() : [];
+    const colC = lastRow > 1 ? jSheet.getRange(2, 3, lastRow - 1, 1).getValues() : [];
+    let startRow = 2;
+    let maxJv = 0;
+    for (let i = 0; i < colA.length; i++) {
+      const hasVal = String(colA[i][0] || "").trim() || String(colC[i][0] || "").trim();
+      if (hasVal) {
+        startRow = i + 3;
+        const jNum = Number(colA[i][0]);
+        if (!isNaN(jNum) && jNum > maxJv) maxJv = jNum;
+      }
+    }
+
+    const jvNo = Number(payload.jv_no) || (maxJv + 1);
+    const jvDate = payload.date ? new Date(String(payload.date) + "T00:00:00") : new Date();
+    const narration = String(payload.narration || "").trim();
+    const refNo = String(payload.ref_no || "").trim();
+    const createdAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+
+    const rows = validLines.map(ln => [
+      jvNo,
+      jvDate,
+      ln.account,
+      ln.account_type,
+      ln.debit,
+      ln.credit,
+      narration,
+      refNo,
+      ln.remarks,
+      createdAt,
+    ]);
+
+    jSheet.getRange(startRow, 1, rows.length, 10).setValues(rows);
+    return invJsonOut_({ ok: true, jv_no: jvNo, start_row: startRow, count: rows.length });
+  }
+
+  if (action === "delete_journal") {
+    const jvNo = Number(payload.jv_no);
+    if (!jvNo) return invJsonOut_({ ok: false, error: "Invalid JV No" });
+    const jSheet = invGetOrCreateJournalSheet_();
+    const lastRow = jSheet.getLastRow();
+    if (lastRow < 2) return invJsonOut_({ ok: true, jv_no: jvNo, deleted_rows: 0 });
+    const colA = jSheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    let deletedRows = 0;
+    for (let i = colA.length - 1; i >= 0; i--) {
+      if (Number(colA[i][0]) === jvNo) {
+        jSheet.deleteRow(i + 2);
+        deletedRows++;
+      }
+    }
+    return invJsonOut_({ ok: true, jv_no: jvNo, deleted_rows: deletedRows });
   }
 
   return invJsonOut_({ ok: false, error: "Unknown action" });
