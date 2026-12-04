@@ -362,6 +362,17 @@
       </div>
     </div>
 
+    <div class="banner-warn" id="missingJvBanner">
+      <div>
+        <strong>📒 Unsynced Sales Found:</strong>
+        <span id="missingJvText">Some rows in the <code>Sold</code> tab do not have an Auto Journal Voucher yet.</span>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button class="btn sm primary" id="syncMissingJvBtn" onclick="syncMissingAutoJvs()">🔄 Generate Missing Auto JVs</button>
+        <button class="btn sm" onclick="document.getElementById('missingJvBanner').classList.remove('show')">Dismiss</button>
+      </div>
+    </div>
+
     <div class="subtabs">
       <button class="subtab-btn active" id="tabBtnTrial" onclick="switchSubTab('trial')">⚖️ Trial Balance Report</button>
       <button class="subtab-btn" id="tabBtnJournal" onclick="switchSubTab('journal')">📝 Journal Voucher (JV)</button>
@@ -442,7 +453,7 @@
           <div>
             <h2>⚖️ Double-Entry Trial Balance</h2>
             <div class="muted" id="tbNote">
-              Each <code>Sold</code> entry debits Cash/Receivable by SP, credits <strong>Cost Payable (CP — Sold)</strong> by CP × Qty, and credits <strong>Sales Profit</strong> by Profit, combined with posted Journal Vouchers. Click any Account Head to inspect its ledger.
+              Computed directly from the Google Sheet <code>Journal</code> tab (each sale's Auto JV + your Manual JVs) so there is zero double-counting. Click any Account Head to inspect its ledger.
             </div>
           </div>
         </div>
@@ -452,8 +463,8 @@
               <tr>
                 <th>Account Head</th>
                 <th>Group</th>
-                <th class="num">From Sold (Net)</th>
-                <th class="num">From JV (Net)</th>
+                <th class="num">Auto Sale JVs (Net)</th>
+                <th class="num">Manual JVs (Net)</th>
                 <th class="num">Debit (Rs.)</th>
                 <th class="num">Credit (Rs.)</th>
               </tr>
@@ -556,8 +567,18 @@
 
       <div class="panel">
         <div class="panel-head">
-          <h2>📒 Posted Journal Vouchers History (<span id="jvCount">0</span>)</h2>
-          <span class="muted">Showing vouchers matching the selected date filter above</span>
+          <div>
+            <h2>📒 Posted Journal Vouchers History (<span id="jvCount">0</span>)</h2>
+            <span class="muted">Showing vouchers matching the selected date filter above</span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <select id="jvHistType" onchange="renderJvHistory()" style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12.5px;">
+              <option value="all">All JVs</option>
+              <option value="manual">Manual JVs Only</option>
+              <option value="auto">Auto Sale JVs</option>
+            </select>
+            <input type="text" id="jvHistSearch" placeholder="Search JV No, Ref, Account..." oninput="renderJvHistory()" style="padding:6px 10px; border:1px solid var(--border); border-radius:8px; font-size:12.5px; min-width:200px;" />
+          </div>
         </div>
         <div style="overflow-x:auto;">
           <table class="rpt-table">
@@ -720,6 +741,7 @@
 
     let allSales = [];
     let allJournals = [];
+    let lastFilteredJournals = [];
     let nextJvNo = 1;
     let jvDraftLines = [];
     let lastTrialRows = [];
@@ -972,10 +994,74 @@
       renderAll();
     }
 
+    function isAutoSaleJv(j) {
+      const ref = String(j.ref_no || "").trim();
+      const nar = String(j.narration || "").trim();
+      return /^(Bill #\d+|Sold Row #\d+)$/i.test(ref) || nar.startsWith("Auto JV");
+    }
+
+    function getSaleRefLabel(s) {
+      const b = Number(s.bill_no) || 0;
+      return b > 0 ? `Bill #${b}` : `Sold Row #${s.row}`;
+    }
+
+    function checkMissingAutoJvs() {
+      const existingRefs = new Set(allJournals.map(j => String(j.ref_no || "").trim()).filter(Boolean));
+      const missingSet = new Set();
+      allSales.forEach(s => {
+        const qty = Number(s.qty) || 1;
+        const cpTot = (Number(s.cp) || 0) * qty;
+        const sp = Number(s.sp) || 0;
+        if (sp === 0 && cpTot === 0) return;
+        const ref = getSaleRefLabel(s);
+        if (!existingRefs.has(ref)) missingSet.add(ref);
+      });
+      const banner = document.getElementById("missingJvBanner");
+      const btn = document.getElementById("syncMissingJvBtn");
+      if (missingSet.size > 0) {
+        document.getElementById("missingJvText").textContent =
+          `${missingSet.size} Sold bill(s)/row(s) do not have an Auto Journal Voucher in the Journal tab yet.`;
+        btn.textContent = `🔄 Generate Missing Auto JVs (${missingSet.size})`;
+        banner.classList.add("show");
+      } else {
+        banner.classList.remove("show");
+      }
+    }
+
+    async function syncMissingAutoJvs() {
+      const btn = document.getElementById("syncMissingJvBtn");
+      const origTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Generating...";
+      try {
+        const out = await postUpdate({ action: "sync_sold_jvs" });
+        if (!out.ok) {
+          showToast("Error: " + (out.error || "Unknown error"));
+          if (String(out.error || "").toLowerCase().includes("unknown action")) {
+            openRedeployGuide();
+          }
+          return;
+        }
+        showToast(`Created ${out.created_jvs} Auto JV(s) (${out.created_rows} lines)`);
+        await loadReportData();
+      } catch (err) {
+        showToast("Error: " + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
+    }
+
     function getFilteredData() {
       const from = document.getElementById("filterFrom").value;
       const to = document.getElementById("filterTo").value;
       const plat = document.getElementById("filterPlatform").value;
+
+      const refToPlatform = {};
+      allSales.forEach(s => {
+        const ref = getSaleRefLabel(s);
+        if (!refToPlatform[ref]) refToPlatform[ref] = String(s.platform || "Other").trim() || "Other";
+      });
 
       const sales = allSales.filter(s => {
         const d = normalizeDateStr(s.sold_date);
@@ -989,6 +1075,15 @@
         const d = normalizeDateStr(j.date);
         if (from && (!d || d < from)) return false;
         if (to && (!d || d > to)) return false;
+        if (plat !== "all") {
+          if (!isAutoSaleJv(j)) return false;
+          const mappedPlat = refToPlatform[String(j.ref_no || "").trim()] || "";
+          if (mappedPlat) {
+            if (mappedPlat.toLowerCase() !== plat.toLowerCase()) return false;
+          } else {
+            if (!String(j.narration || "").toLowerCase().includes(`(${plat.toLowerCase()})`)) return false;
+          }
+        }
         return true;
       });
 
@@ -1002,7 +1097,9 @@
     }
 
     function renderAll() {
+      checkMissingAutoJvs();
       const { sales, journals, from, to, plat } = getFilteredData();
+      lastFilteredJournals = journals;
       const splitSettled = document.getElementById("chkSplitSettled").checked;
       const showZero = document.getElementById("chkZeroAccts").checked;
 
@@ -1010,7 +1107,7 @@
       const ledger = {};
       function ensureAcct(name, group) {
         if (!accounts[name]) {
-          accounts[name] = { name, group: getAccountGroup(name, group), soldDr: 0, soldCr: 0, jvDr: 0, jvCr: 0 };
+          accounts[name] = { name, group: getAccountGroup(name, group), autoDr: 0, autoCr: 0, manDr: 0, manCr: 0 };
           ledger[name] = [];
         }
         return accounts[name];
@@ -1022,62 +1119,37 @@
       ensureAcct("Cost Payable (CP — Sold)", "Liability");
       ensureAcct("Sales Profit", "Income");
 
-      let totSp = 0, settledSp = 0, unsettledSp = 0, grossCp = 0, soldProfit = 0;
+      let settledSp = 0, unsettledSp = 0, grossCp = 0, cpPaidViaJv = 0, autoProfit = 0;
 
-      // Post Sold rows as double-entry accounting
-      sales.slice().reverse().forEach(s => {
-        const qty = Number(s.qty) || 1;
-        const cpTotal = (Number(s.cp) || 0) * qty;
-        const sp = Number(s.sp) || 0;
-        const rawProfit = Number(s.profit);
-        const calcProfit = sp - cpTotal;
-        const profit = (Number.isFinite(rawProfit) && Math.abs(calcProfit - rawProfit) < 0.05) ? rawProfit : calcProfit;
-        const isSettled = !splitSettled || Boolean(String(s.settle_date || "").trim());
-
-        totSp += sp;
-        if (isSettled) settledSp += sp;
-        else unsettledSp += sp;
-        grossCp += cpTotal;
-        soldProfit += profit;
-
-        const cashAcctName = isSettled ? "Cash / Bank (Settled Sales)" : "Accounts Receivable (Unsettled Sales)";
-        const dateLabel = normalizeDateStr(s.sold_date) || s.sold_date || "-";
-        const src = `Bill #${s.bill_no || "?"}`;
-        const desc = `${s.code} ${s.name} × ${qty} (${s.platform || "Sale"}${s.customer_name ? " — " + s.customer_name : ""})`;
-
-        if (sp !== 0) {
-          const aCash = ensureAcct(cashAcctName, "Asset");
-          aCash.soldDr += sp;
-          ledger[cashAcctName].push({ date: dateLabel, source: src, desc, dr: sp, cr: 0 });
-        }
-
-        if (cpTotal !== 0) {
-          const aCp = ensureAcct("Cost Payable (CP — Sold)", "Liability");
-          aCp.soldCr += cpTotal;
-          ledger["Cost Payable (CP — Sold)"].push({ date: dateLabel, source: src, desc, dr: 0, cr: cpTotal });
-        }
-
-        if (profit !== 0) {
-          const aProf = ensureAcct("Sales Profit", "Income");
-          if (profit >= 0) {
-            aProf.soldCr += profit;
-            ledger["Sales Profit"].push({ date: dateLabel, source: src, desc, dr: 0, cr: profit });
-          } else {
-            const loss = Math.abs(profit);
-            aProf.soldDr += loss;
-            ledger["Sales Profit"].push({ date: dateLabel, source: src, desc: desc + " (Loss)", dr: loss, cr: 0 });
-          }
-        }
-      });
-
-      // Post Journal Voucher lines
+      // Aggregate Journal tab as single source of truth (Auto Sale JVs + Manual JVs)
       journals.forEach(j => {
-        const a = ensureAcct(j.account, j.account_type);
+        const isAuto = isAutoSaleJv(j);
         const dr = Number(j.debit) || 0;
         const cr = Number(j.credit) || 0;
-        a.jvDr += dr;
-        a.jvCr += cr;
-        ledger[j.account].push({
+        const rawAcct = String(j.account || "").trim();
+        const acctName = (!splitSettled && rawAcct === "Accounts Receivable (Unsettled Sales)")
+          ? "Cash / Bank (Settled Sales)"
+          : rawAcct;
+
+        if (isAuto) {
+          if (rawAcct === "Cash / Bank (Settled Sales)") settledSp += (dr - cr);
+          else if (rawAcct === "Accounts Receivable (Unsettled Sales)") unsettledSp += (dr - cr);
+          else if (rawAcct === "Cost Payable (CP — Sold)") grossCp += (cr - dr);
+          else if (rawAcct === "Sales Profit") autoProfit += (cr - dr);
+        } else if (rawAcct === "Cost Payable (CP — Sold)") {
+          cpPaidViaJv += (dr - cr);
+        }
+
+        const a = ensureAcct(acctName, j.account_type);
+        if (isAuto) {
+          a.autoDr += dr;
+          a.autoCr += cr;
+        } else {
+          a.manDr += dr;
+          a.manCr += cr;
+        }
+
+        ledger[acctName].push({
           date: normalizeDateStr(j.date) || j.date || "-",
           source: `JV-${j.jv_no}`,
           desc: [j.narration, j.remarks, j.ref_no ? `Ref: ${j.ref_no}` : ""].filter(Boolean).join(" • ") || "Journal entry",
@@ -1088,15 +1160,15 @@
 
       // Calculate Trial Balance rows
       const list = Object.values(accounts).map(a => {
-        const totalDr = a.soldDr + a.jvDr;
-        const totalCr = a.soldCr + a.jvCr;
+        const totalDr = a.autoDr + a.manDr;
+        const totalCr = a.autoCr + a.manCr;
         const netDr = totalDr - totalCr;
         const tbDr = netDr > 0 ? netDr : 0;
         const tbCr = netDr < 0 ? Math.abs(netDr) : 0;
-        const soldNet = a.soldDr - a.soldCr;
-        const jvNet = a.jvDr - a.jvCr;
-        return { ...a, tbDr, tbCr, soldNet, jvNet };
-      }).filter(a => showZero || a.tbDr > 0.005 || a.tbCr > 0.005 || a.soldDr || a.soldCr || a.jvDr || a.jvCr);
+        const autoNet = a.autoDr - a.autoCr;
+        const manNet = a.manDr - a.manCr;
+        return { ...a, tbDr, tbCr, autoNet, manNet };
+      }).filter(a => showZero || a.tbDr > 0.005 || a.tbCr > 0.005 || a.autoDr || a.autoCr || a.manDr || a.manCr);
 
       list.sort((a, b) => {
         const ga = GROUP_ORDER[a.group] || 9;
@@ -1111,19 +1183,19 @@
       let sumTbDr = 0, sumTbCr = 0;
       const tbBody = document.getElementById("tbBody");
       if (!list.length) {
-        tbBody.innerHTML = '<tr><td colspan="6" class="muted">No accounting entries in the selected filter range.</td></tr>';
+        tbBody.innerHTML = '<tr><td colspan="6" class="muted">No journal entries in the selected filter range.</td></tr>';
       } else {
         tbBody.innerHTML = list.map(a => {
           sumTbDr += a.tbDr;
           sumTbCr += a.tbCr;
-          const soldTxt = a.soldNet === 0 ? "—" : `${fmtNum(Math.abs(a.soldNet))} ${a.soldNet > 0 ? "Dr" : "Cr"}`;
-          const jvTxt = a.jvNet === 0 ? "—" : `${fmtNum(Math.abs(a.jvNet))} ${a.jvNet > 0 ? "Dr" : "Cr"}`;
+          const autoTxt = Math.abs(a.autoNet) < 0.005 ? "—" : `${fmtNum(Math.abs(a.autoNet))} ${a.autoNet > 0 ? "Dr" : "Cr"}`;
+          const manTxt = Math.abs(a.manNet) < 0.005 ? "—" : `${fmtNum(Math.abs(a.manNet))} ${a.manNet > 0 ? "Dr" : "Cr"}`;
           return `
             <tr>
               <td><button class="acct-link" onclick="openLedger('${escHtml(a.name).replace(/'/g, "&#39;")}')">${escHtml(a.name)}</button></td>
               <td><span class="grp-badge grp-${escHtml(a.group)}">${escHtml(a.group)}</span></td>
-              <td class="num muted">${soldTxt}</td>
-              <td class="num muted">${jvTxt}</td>
+              <td class="num muted">${autoTxt}</td>
+              <td class="num muted">${manTxt}</td>
               <td class="num">${a.tbDr > 0.005 ? fmtNum(a.tbDr) : "—"}</td>
               <td class="num">${a.tbCr > 0.005 ? fmtNum(a.tbCr) : "—"}</td>
             </tr>
@@ -1139,29 +1211,28 @@
         ? '<span style="color:var(--green);">✅ Dr = Cr Balanced</span>'
         : `<span style="color:var(--red);">⚠ Out of Balance by Rs. ${fmtNum(diff)}</span>`;
 
-      // Update KPI cards
-      const cpAcct = accounts["Cost Payable (CP — Sold)"] || { jvDr: 0, jvCr: 0 };
-      const cpPaidViaJv = Math.max(0, (cpAcct.jvDr || 0) - (cpAcct.jvCr || 0));
+      // Update KPI cards from Journal entries
+      const totSp = settledSp + unsettledSp;
       const netCostPayable = grossCp - cpPaidViaJv;
       lastNetCostPayable = netCostPayable;
       lastUnsettledSp = unsettledSp;
 
-      let jvIncome = 0, jvExpense = 0;
+      let manIncome = 0, manExpense = 0;
       list.forEach(a => {
-        if (a.group === "Income") jvIncome += (a.jvCr - a.jvDr);
-        if (a.group === "Expense") jvExpense += (a.jvDr - a.jvCr);
+        if (a.group === "Income") manIncome += (a.manCr - a.manDr);
+        if (a.group === "Expense") manExpense += (a.manDr - a.manCr);
       });
-      const jvNetProfitEffect = jvIncome - jvExpense;
-      const netProfit = soldProfit + jvNetProfitEffect;
+      const manNetProfitEffect = manIncome - manExpense;
+      const netProfit = autoProfit + manNetProfitEffect;
 
       document.getElementById("kpiSp").textContent = fmtRs(totSp);
       document.getElementById("kpiSpSub").textContent = splitSettled
         ? `Settled: ${fmtRs(settledSp)} • Unsettled: ${fmtRs(unsettledSp)}`
-        : `All ${sales.length} rows treated as Cash/Bank`;
+        : `Combined Cash/Bank (Split toggle OFF)`;
       document.getElementById("kpiCp").textContent = fmtRs(netCostPayable);
-      document.getElementById("kpiCpSub").textContent = `Gross CP: ${fmtRs(grossCp)} • Paid via JV: ${fmtRs(cpPaidViaJv)}`;
+      document.getElementById("kpiCpSub").textContent = `Gross Auto JV CP: ${fmtRs(grossCp)} • Paid via Manual JV: ${fmtRs(cpPaidViaJv)}`;
       document.getElementById("kpiProfit").textContent = fmtRs(netProfit);
-      document.getElementById("kpiProfitSub").textContent = `Sold Profit: ${fmtRs(soldProfit)} • JV Net: ${fmtRs(jvNetProfitEffect)}`;
+      document.getElementById("kpiProfitSub").textContent = `Auto Sale Profit: ${fmtRs(autoProfit)} • Manual JV Net: ${fmtRs(manNetProfitEffect)}`;
 
       const balCard = document.getElementById("kpiBalanceCard");
       balCard.className = "kpi-card " + (isBalanced ? "ok" : "warn");
@@ -1172,11 +1243,14 @@
         `Current Net <strong>Cost Payable (CP — Sold)</strong>: <strong>${fmtRs(netCostPayable)}</strong>` +
         (unsettledSp > 0 ? ` • Unsettled Receivable: <strong>${fmtRs(unsettledSp)}</strong>` : "");
 
-      const platNote = plat === "all" ? "All Platforms" : `Platform: ${plat} (Note: Journal Vouchers apply across all platforms)`;
+      const platNote = plat === "all" ? "All Platforms (Auto Sale JVs + Manual JVs)" : `Platform: ${plat} (Auto Sale JVs only; Manual JVs excluded for platform view)`;
+      document.getElementById("tbNote").innerHTML = plat === "all"
+        ? `Computed directly from the Google Sheet <code>Journal</code> tab (each sale's Auto JV + your Manual JVs) so there is zero double-counting. Click any Account Head to inspect its ledger.`
+        : `Showing <strong>${escHtml(plat)}</strong> Auto Sale JVs from the <code>Journal</code> tab (Manual JVs are excluded when filtering a single platform). Click any Account Head to inspect its ledger.`;
       document.getElementById("printMeta").textContent =
         `Period: ${from || "Start"} to ${to || "Today"} • ${platNote} • Generated: ${new Date().toLocaleString()}`;
 
-      renderJvHistory(journals);
+      renderJvHistory();
       renderSoldBreakdown(sales);
     }
 
@@ -1486,22 +1560,44 @@
       }
     }
 
-    function renderJvHistory(journals) {
+    function renderJvHistory() {
+      const journals = lastFilteredJournals || [];
+      const typeFilter = (document.getElementById("jvHistType")?.value) || "all";
+      const q = (document.getElementById("jvHistSearch")?.value || "").trim().toLowerCase();
+
       const grouped = {};
       journals.forEach(j => {
         const key = String(j.jv_no);
-        if (!grouped[key]) grouped[key] = { jv_no: j.jv_no, date: j.date, narration: j.narration, ref_no: j.ref_no, lines: [], totalDr: 0 };
+        const isAuto = isAutoSaleJv(j);
+        if (typeFilter === "manual" && isAuto) return;
+        if (typeFilter === "auto" && !isAuto) return;
+        if (!grouped[key]) grouped[key] = { jv_no: j.jv_no, date: j.date, narration: j.narration, ref_no: j.ref_no, isAuto, lines: [], totalDr: 0 };
         grouped[key].lines.push(j);
         grouped[key].totalDr += Number(j.debit) || 0;
       });
-      const list = Object.values(grouped).sort((a, b) => (Number(b.jv_no) || 0) - (Number(a.jv_no) || 0));
+      let list = Object.values(grouped).sort((a, b) => (Number(b.jv_no) || 0) - (Number(a.jv_no) || 0));
+      if (q) {
+        list = list.filter(g => {
+          const hay = [
+            `jv-${g.jv_no}`,
+            g.ref_no,
+            g.narration,
+            g.date,
+            ...g.lines.map(l => `${l.account} ${l.remarks}`)
+          ].join(" ").toLowerCase();
+          return hay.includes(q);
+        });
+      }
       document.getElementById("jvCount").textContent = list.length;
       const body = document.getElementById("jvHistoryBody");
       if (!list.length) {
-        body.innerHTML = '<tr><td colspan="6" class="muted">No journal vouchers in the selected range.</td></tr>';
+        body.innerHTML = '<tr><td colspan="6" class="muted">No journal vouchers match the filter.</td></tr>';
         return;
       }
       body.innerHTML = list.map(g => {
+        const typeBadge = g.isAuto
+          ? `<span class="grp-badge grp-Asset" style="font-size:10px;">AUTO</span>`
+          : `<span class="grp-badge grp-Equity" style="font-size:10px;">MANUAL</span>`;
         const linesHtml = g.lines.map(ln => {
           const isDr = (Number(ln.debit) || 0) > 0;
           const amt = isDr ? ln.debit : ln.credit;
@@ -1513,7 +1609,7 @@
         }).join("");
         return `
           <tr>
-            <td><strong>JV-${escHtml(g.jv_no)}</strong></td>
+            <td><strong>JV-${escHtml(g.jv_no)}</strong><div style="margin-top:3px;">${typeBadge}</div></td>
             <td>${escHtml(normalizeDateStr(g.date) || g.date || "-")}</td>
             <td>
               <div>${escHtml(g.narration || "—")}</div>
@@ -1532,14 +1628,14 @@
         showToast("Nothing to export");
         return;
       }
-      const header = ["Account Head", "Group", "From Sold (Net)", "From JV (Net)", "Debit (Rs.)", "Credit (Rs.)"];
+      const header = ["Account Head", "Group", "Auto Sale JVs (Net)", "Manual JVs (Net)", "Debit (Rs.)", "Credit (Rs.)"];
       const lines = [header.join(",")];
       let sumDr = 0, sumCr = 0;
       lastTrialRows.forEach(r => {
         sumDr += r.tbDr;
         sumCr += r.tbCr;
         const esc = v => `"${String(v).replace(/"/g, '""')}"`;
-        lines.push([esc(r.name), esc(r.group), r.soldNet.toFixed(2), r.jvNet.toFixed(2), r.tbDr.toFixed(2), r.tbCr.toFixed(2)].join(","));
+        lines.push([esc(r.name), esc(r.group), r.autoNet.toFixed(2), r.manNet.toFixed(2), r.tbDr.toFixed(2), r.tbCr.toFixed(2)].join(","));
       });
       lines.push([`"GRAND TOTAL"`, `""`, `""`, `""`, sumDr.toFixed(2), sumCr.toFixed(2)].join(","));
       const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });

@@ -86,6 +86,8 @@
     .panel h2 { margin: 0 0 12px; font-size: 17px; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    @media (max-width: 720px) { .grid-4 { grid-template-columns: 1fr 1fr; } }
     .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
     .field label { font-size: 12px; font-weight: 700; color: var(--muted); }
     .field input, .field select, .field textarea {
@@ -316,7 +318,7 @@
     <div class="no-print" style="display:flex; flex-direction:column; gap:18px;">
       <div class="panel">
         <h2>New Sale Entry (Records to <code>Sold</code> Tab)</h2>
-        <div class="grid-3">
+        <div class="grid-4">
           <div class="field">
             <label>Bill / Invoice No</label>
             <input type="number" id="billNo" oninput="renderInvoice()" />
@@ -327,7 +329,7 @@
           </div>
           <div class="field">
             <label>Sold Platform</label>
-            <select id="soldPlatform">
+            <select id="soldPlatform" onchange="onPlatformChange()">
               <option value="Daraz">Daraz</option>
               <option value="Insta">Insta</option>
               <option value="Office">Office</option>
@@ -335,6 +337,10 @@
               <option value="Facebook">Facebook</option>
               <option value="Other">Other</option>
             </select>
+          </div>
+          <div class="field">
+            <label>Settle Date (Blank = Receivable)</label>
+            <input type="date" id="settleDate" />
           </div>
         </div>
         <div class="grid-2">
@@ -693,6 +699,7 @@
       const first = matched[0];
       document.getElementById("billNo").value = first.bill_no;
       if (first.sold_date) document.getElementById("soldDate").value = first.sold_date;
+      document.getElementById("settleDate").value = first.settle_date || "";
       if (first.platform) document.getElementById("soldPlatform").value = first.platform;
       document.getElementById("darazCode").value = first.daraz_code || "";
       document.getElementById("custName").value = first.customer_name || "";
@@ -837,6 +844,7 @@
         pin: cfg.pin,
         bill_no: Number(document.getElementById("billNo").value) || 0,
         sold_date: document.getElementById("soldDate").value,
+        settle_date: document.getElementById("settleDate").value,
         platform: document.getElementById("soldPlatform").value,
         daraz_code: document.getElementById("darazCode").value.trim(),
         customer_name: document.getElementById("custName").value.trim(),
@@ -862,9 +870,19 @@
         showToast("Error: " + out.error);
         return;
       }
-      showToast(`Saved Bill #${out.bill_no} (${out.count} item(s))`);
+      showToast(`Saved Bill #${out.bill_no}${out.jv_no ? " & Auto JV-" + out.jv_no : ""} (${out.count} item(s))`);
       await loadSales();
       if (andPrint) window.print();
+    }
+
+    function onPlatformChange() {
+      const plat = document.getElementById("soldPlatform").value;
+      const settleEl = document.getElementById("settleDate");
+      if (plat === "Office" && !settleEl.value) {
+        settleEl.value = document.getElementById("soldDate").value || new Date().toISOString().slice(0, 10);
+      } else if (plat === "Daraz") {
+        settleEl.value = "";
+      }
     }
 
     function resetForm() {
@@ -875,12 +893,15 @@
       document.getElementById("custAddress").value = "";
       document.getElementById("custPan").value = "";
       document.getElementById("darazCode").value = "";
+      const plat = document.getElementById("soldPlatform").value;
+      document.getElementById("settleDate").value = plat === "Daraz" ? "" : (document.getElementById("soldDate").value || new Date().toISOString().slice(0, 10));
       lineItems = [];
       renderLineEditor();
       renderInvoice();
     }
 
     document.getElementById("soldDate").value = new Date().toISOString().slice(0, 10);
+    onPlatformChange();
     renderQRCodes();
     renderLineEditor();
     renderInvoice();

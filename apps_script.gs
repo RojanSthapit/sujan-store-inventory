@@ -1,7 +1,8 @@
 /**
  * Revision History:
  * - 2026-12-04: Added Journal Voucher support (Journal sheet, mode=journal, mode=report_data,
- *               add_journal, delete_journal), included Sold SettleDate (Col Q) in sales reads,
+ *               add_journal, delete_journal), Auto JV generation inside add_sale + sync_sold_jvs,
+ *               included Sold SettleDate (Col Q) in sales reads & writes,
  *               and fixed add_sale Profit formula (=H-F*D) for multi-quantity sales.
  */
 const INV_ACCESS_PIN = "";
@@ -116,6 +117,64 @@ function invReadSales_() {
     });
   }
   return { sales: sales.reverse(), next_bill_no: maxBill + 1 };
+}
+
+function invFindNextJournalRow_(jSheet) {
+  const lastRow = Math.max(1, jSheet.getLastRow());
+  const colA = lastRow > 1 ? jSheet.getRange(2, 1, lastRow - 1, 1).getValues() : [];
+  const colC = lastRow > 1 ? jSheet.getRange(2, 3, lastRow - 1, 1).getValues() : [];
+  let startRow = 2;
+  let maxJv = 0;
+  for (let i = 0; i < colA.length; i++) {
+    const hasVal = String(colA[i][0] || "").trim() || String(colC[i][0] || "").trim();
+    if (hasVal) {
+      startRow = i + 3;
+      const jNum = Number(colA[i][0]);
+      if (!isNaN(jNum) && jNum > maxJv) maxJv = jNum;
+    }
+  }
+  return { startRow: startRow, nextJvNo: maxJv + 1 };
+}
+
+function invBuildAutoSaleLines_(jvNo, dateVal, refLabel, settleRemark, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp, createdAt) {
+  const sSp = Math.round((Number(settledSp) || 0) * 100) / 100;
+  const uSp = Math.round((Number(unsettledSp) || 0) * 100) / 100;
+  const cp = Math.round((Number(totalCp) || 0) * 100) / 100;
+  const profit = Math.round((sSp + uSp - cp) * 100) / 100;
+  if (sSp === 0 && uSp === 0 && cp === 0) return [];
+
+  const custPart = custName ? (" — " + custName) : "";
+  const itemsTxt = (itemSummaries || []).join(", ");
+  const narration = "Auto JV — Sale " + refLabel + " (" + (platform || "Office") + ")" + custPart + (itemsTxt ? ": " + itemsTxt : "");
+  const rows = [];
+
+  if (sSp > 0) {
+    rows.push([jvNo, dateVal, "Cash / Bank (Settled Sales)", "Asset", sSp, 0, narration, refLabel, settleRemark || "Settled sale", createdAt]);
+  }
+  if (uSp > 0) {
+    rows.push([jvNo, dateVal, "Accounts Receivable (Unsettled Sales)", "Asset", uSp, 0, narration, refLabel, "Unsettled sale", createdAt]);
+  }
+  if (cp > 0) {
+    rows.push([jvNo, dateVal, "Cost Payable (CP — Sold)", "Liability", 0, cp, narration, refLabel, "CP Payable on sale", createdAt]);
+  }
+  if (Math.abs(profit) > 0) {
+    if (profit > 0) {
+      rows.push([jvNo, dateVal, "Sales Profit", "Income", 0, profit, narration, refLabel, "Profit on sale", createdAt]);
+    } else {
+      rows.push([jvNo, dateVal, "Sales Profit", "Income", Math.abs(profit), 0, narration, refLabel, "Loss on sale", createdAt]);
+    }
+  }
+  return rows;
+}
+
+function invAppendSaleAutoJv_(jSheet, refLabel, soldDateVal, settleDateStr, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp) {
+  const createdAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+  const pos = invFindNextJournalRow_(jSheet);
+  const settleRemark = settleDateStr ? ("Settled " + settleDateStr) : "";
+  const rows = invBuildAutoSaleLines_(pos.nextJvNo, soldDateVal, refLabel, settleRemark, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp, createdAt);
+  if (!rows.length) return 0;
+  jSheet.getRange(pos.startRow, 1, rows.length, 10).setValues(rows);
+  return pos.nextJvNo;
 }
 
 function invReadJournals_() {
@@ -405,6 +464,8 @@ function doPost(e) {
 
     const billNo = Number(payload.bill_no) || (maxBill + 1);
     const soldDate = payload.sold_date ? new Date(payload.sold_date + "T00:00:00") : new Date();
+    const settleDateStr = String(payload.settle_date || "").trim();
+    const settleDateVal = settleDateStr ? new Date(settleDateStr + "T00:00:00") : "";
     const platform = String(payload.platform || "Office").trim();
     const darazCode = String(payload.daraz_code || "").trim();
     const custName = String(payload.customer_name || "").trim();
@@ -412,17 +473,28 @@ function doPost(e) {
     const panVat = String(payload.pan_vat || "").trim();
     const mobileNo = String(payload.mobile_no || "").trim();
 
+    let totalSp = 0;
+    let totalCp = 0;
+    const itemSummaries = [];
+
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const r = targetRow + i;
+      const code = String(it.code || "").trim();
+      const name = String(it.name || "").trim();
       const qty = Number(it.qty) || 1;
       const darazPrice = Number(it.daraz) || 0;
       const cp = Number(it.cp) || 0;
       const sp = Number(it.sp) || 0;
-      soldSheet.getRange(r, 1, 1, 16).setValues([[
+
+      totalSp += sp;
+      totalCp += Math.round(cp * qty * 100) / 100;
+      itemSummaries.push(((code ? code + " " : "") + name + " x" + qty).trim());
+
+      soldSheet.getRange(r, 1, 1, 17).setValues([[
         billNo,
-        String(it.code || "").trim(),
-        String(it.name || "").trim(),
+        code,
+        name,
         qty,
         darazPrice,
         cp,
@@ -436,9 +508,108 @@ function doPost(e) {
         custAddr,
         panVat,
         mobileNo,
+        settleDateVal,
       ]]);
     }
-    return invJsonOut_({ ok: true, bill_no: billNo, start_row: targetRow, count: items.length });
+
+    const jSheet = invGetOrCreateJournalSheet_();
+    const refLabel = billNo > 0 ? ("Bill #" + billNo) : ("Sold Row #" + targetRow);
+    const settledSp = settleDateStr ? totalSp : 0;
+    const unsettledSp = settleDateStr ? 0 : totalSp;
+    const createdJvNo = invAppendSaleAutoJv_(jSheet, refLabel, soldDate, settleDateStr, platform, custName, itemSummaries, settledSp, unsettledSp, totalCp);
+
+    return invJsonOut_({ ok: true, bill_no: billNo, jv_no: createdJvNo, start_row: targetRow, count: items.length });
+  }
+
+  if (action === "sync_sold_jvs") {
+    const soldSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(INV_SOLD_SHEET_NAME);
+    const jSheet = invGetOrCreateJournalSheet_();
+    const jData = invReadJournals_();
+    const existingRefs = {};
+    for (let i = 0; i < jData.journals.length; i++) {
+      if (jData.journals[i].ref_no) existingRefs[jData.journals[i].ref_no] = true;
+    }
+
+    const lastSoldRow = soldSheet ? soldSheet.getLastRow() : 1;
+    if (lastSoldRow < 2) return invJsonOut_({ ok: true, created_jvs: 0, created_rows: 0 });
+    const vals = soldSheet.getRange(2, 1, lastSoldRow - 1, 17).getValues();
+    const groupsMap = {};
+    const groupKeys = [];
+
+    for (let i = 0; i < vals.length; i++) {
+      const r = vals[i];
+      const code = String(r[1] || "").trim();
+      const name = String(r[2] || "").trim();
+      if (!code && !name) continue;
+      const billNo = Number(r[0]) || 0;
+      const refLabel = billNo > 0 ? ("Bill #" + billNo) : ("Sold Row #" + (i + 2));
+      if (existingRefs[refLabel]) continue;
+
+      const qty = Number(r[3]) || 1;
+      const cp = Math.round((Number(r[5]) || 0) * qty * 100) / 100;
+      const sp = Math.round((Number(r[7]) || 0) * 100) / 100;
+      if (sp === 0 && cp === 0) continue;
+
+      const sDateStr = invFormatDateCell_(r[9]);
+      const settleStr = invFormatDateCell_(r[16]);
+      const plat = String(r[10] || "").trim() || "Office";
+      const cust = String(r[12] || "").trim();
+      const itemLbl = ((code ? code + " " : "") + name + " x" + qty).trim();
+
+      if (!groupsMap[refLabel]) {
+        groupsMap[refLabel] = {
+          ref: refLabel,
+          dateStr: sDateStr,
+          dateVal: sDateStr ? new Date(sDateStr + "T00:00:00") : new Date(),
+          platform: plat,
+          custName: cust,
+          settledSp: 0,
+          unsettledSp: 0,
+          totalCp: 0,
+          items: [],
+          settleDates: {},
+        };
+        groupKeys.push(refLabel);
+      }
+      const g = groupsMap[refLabel];
+      if (settleStr) {
+        g.settledSp = Math.round((g.settledSp + sp) * 100) / 100;
+        g.settleDates[settleStr] = true;
+      } else {
+        g.unsettledSp = Math.round((g.unsettledSp + sp) * 100) / 100;
+      }
+      g.totalCp = Math.round((g.totalCp + cp) * 100) / 100;
+      g.items.push(itemLbl);
+    }
+
+    const sortedGroups = groupKeys.map(k => groupsMap[k]).sort((a, b) => {
+      const da = a.dateStr || "9999-99-99";
+      const db = b.dateStr || "9999-99-99";
+      if (da !== db) return da.localeCompare(db);
+      return a.ref.localeCompare(b.ref);
+    });
+
+    if (!sortedGroups.length) return invJsonOut_({ ok: true, created_jvs: 0, created_rows: 0 });
+
+    const pos = invFindNextJournalRow_(jSheet);
+    let nextJv = pos.nextJvNo;
+    const createdAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+    let batchRows = [];
+    for (let i = 0; i < sortedGroups.length; i++) {
+      const g = sortedGroups[i];
+      const sdKeys = Object.keys(g.settleDates).sort();
+      const settleRemark = sdKeys.length ? ("Settled " + sdKeys.join(", ")) : "";
+      const jRows = invBuildAutoSaleLines_(nextJv, g.dateVal, g.ref, settleRemark, g.platform, g.custName, g.items, g.settledSp, g.unsettledSp, g.totalCp, createdAt);
+      if (jRows.length) {
+        batchRows = batchRows.concat(jRows);
+        nextJv++;
+      }
+    }
+
+    if (batchRows.length) {
+      jSheet.getRange(pos.startRow, 1, batchRows.length, 10).setValues(batchRows);
+    }
+    return invJsonOut_({ ok: true, created_jvs: nextJv - pos.nextJvNo, created_rows: batchRows.length });
   }
 
   if (action === "add_journal") {
