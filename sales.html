@@ -165,6 +165,22 @@
     }
     .jv-preview-box strong.dr { color: #1d4ed8; }
     .jv-preview-box strong.cr { color: #b91c1c; }
+    .edit-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: #eff6ff;
+      border: 1.5px solid #93c5fd;
+      color: #1e40af;
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin-bottom: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .edit-banner.open { display: flex; }
 
     /* Recent Sales Table */
     .sales-scroll { max-height: 300px; overflow: auto; margin-top: 10px; }
@@ -366,11 +382,15 @@
     <!-- Left Column: Entry Form + History -->
     <div class="no-print" style="display:flex; flex-direction:column; gap:18px;">
       <div class="panel">
-        <h2>New Sale Entry (Records to <code>Sold</code> Tab)</h2>
+        <h2 id="formTitle">New Sale Entry (Records to <code>Sold</code> Tab)</h2>
+        <div class="edit-banner" id="editBanner">
+          <span id="editBannerText">✏️ Editing existing bill</span>
+          <button type="button" class="btn" style="padding:4px 10px; font-size:12px;" onclick="resetForm()">➕ Switch to New Bill</button>
+        </div>
         <div class="grid-4">
           <div class="field">
             <label>Bill / Invoice No</label>
-            <input type="number" id="billNo" oninput="renderInvoice()" />
+            <input type="number" id="billNo" oninput="onBillNoInput()" />
           </div>
           <div class="field">
             <label>Sold Date</label>
@@ -470,10 +490,11 @@
           <strong>📒 Auto-JV Preview:</strong> Add items above to preview accounting entry.
         </div>
 
-        <div style="display:flex; flex-wrap:wrap; gap:10px; justify-content:flex-end; margin-top:12px;">
+        <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:12px;">
           <button class="btn" onclick="resetForm()">↺ New Blank Bill</button>
-          <button class="btn green" onclick="saveSale(false)">💾 Save to Sold Tab</button>
-          <button class="btn gold" onclick="saveSale(true)">💾 Save &amp; Print Bill</button>
+          <button class="btn" id="btnPrintOnly" style="border-color:#0f172a;" onclick="window.print()">🖨 Print Only (No Save)</button>
+          <button class="btn green" id="btnSaveOnly" onclick="saveSale(false)">💾 Save to Sold Tab</button>
+          <button class="btn gold" id="btnSavePrint" onclick="saveSale(true)">💾 Save &amp; Print Bill</button>
         </div>
       </div>
 
@@ -614,6 +635,7 @@
     let currentPaymentMode = "Receivable";
     let paymentModeManuallyChosen = false;
     let partyNameManuallyEdited = false;
+    let loadedOriginalRows = [];
 
     function getConfig() {
       return {
@@ -771,14 +793,65 @@
           <td>${s.qty}</td>
           <td>${s.sp}</td>
           <td>${s.platform}</td>
-          <td><button class="btn" style="padding:3px 8px; font-size:11px;" onclick="loadBillToPreview('${s.bill_no}')">🖨 Bill</button></td>
+          <td style="white-space:nowrap;">
+            <button class="btn" style="padding:3px 7px; font-size:11px;" onclick="loadBillToPreview('${s.bill_no}', ${s.row}, false)" title="Load to edit in place">✏️ Edit</button>
+            <button class="btn" style="padding:3px 7px; font-size:11px;" onclick="loadBillToPreview('${s.bill_no}', ${s.row}, true)" title="Print without saving again">🖨 Reprint</button>
+          </td>
         </tr>
       `).join("");
     }
 
-    function loadBillToPreview(billNo) {
-      const matched = allSales.filter(s => String(s.bill_no) === String(billNo));
+    function getExistingBillRows(billNo) {
+      const bNum = Number(billNo) || 0;
+      if (bNum > 0) {
+        return allSales.filter(s => Number(s.bill_no) === bNum);
+      }
+      if (loadedOriginalRows.length) {
+        return allSales.filter(s => loadedOriginalRows.includes(s.row));
+      }
+      return [];
+    }
+
+    function updateEditModeUi() {
+      const billNo = Number(document.getElementById("billNo").value) || 0;
+      const existing = getExistingBillRows(billNo);
+      const isExisting = existing.length > 0;
+      const banner = document.getElementById("editBanner");
+      const titleEl = document.getElementById("formTitle");
+      const btnPrint = document.getElementById("btnPrintOnly");
+      const btnSave = document.getElementById("btnSaveOnly");
+      const btnSavePrint = document.getElementById("btnSavePrint");
+
+      if (isExisting) {
+        const label = billNo > 0 ? `Bill #${billNo}` : `Row #${loadedOriginalRows[0]}`;
+        banner.classList.add("open");
+        document.getElementById("editBannerText").textContent =
+          `✏️ Viewing / Editing Existing ${label} — Click "🖨 Reprint Only (No Save)" to print without saving, or "💾 Update ${label}" to overwrite in place (no duplicate row).`;
+        titleEl.innerHTML = `Edit Existing ${label} (Updates <code>Sold</code> &amp; <code>Journal</code> in Place)`;
+        btnPrint.textContent = "🖨 Reprint Only (No Save)";
+        btnSave.textContent = `💾 Update ${label}`;
+        btnSavePrint.textContent = `💾 Update & Print`;
+      } else {
+        banner.classList.remove("open");
+        titleEl.innerHTML = `New Sale Entry (Records to <code>Sold</code> Tab)`;
+        btnPrint.textContent = "🖨 Print Only (No Save)";
+        btnSave.textContent = "💾 Save to Sold Tab";
+        btnSavePrint.textContent = "💾 Save & Print Bill";
+      }
+    }
+
+    function onBillNoInput() {
+      loadedOriginalRows = [];
+      renderInvoice();
+    }
+
+    function loadBillToPreview(billNo, rowNum, printNow) {
+      const bNum = Number(billNo) || 0;
+      const matched = bNum > 0
+        ? allSales.filter(s => Number(s.bill_no) === bNum)
+        : allSales.filter(s => s.row === Number(rowNum));
       if (!matched.length) return;
+      loadedOriginalRows = matched.map(m => m.row).sort((a, b) => a - b);
       const first = matched[0];
       document.getElementById("billNo").value = first.bill_no;
       if (first.sold_date) document.getElementById("soldDate").value = first.sold_date;
@@ -815,7 +888,12 @@
       });
       renderLineEditor();
       renderInvoice();
-      showToast(`Loaded Bill #${billNo}`);
+      if (printNow) {
+        showToast(`Reprinting Bill #${billNo} (not re-saved)`);
+        setTimeout(() => window.print(), 100);
+      } else {
+        showToast(`Loaded Bill #${billNo} for editing (updates in place)`);
+      }
     }
 
     function addPickedProduct() {
@@ -976,6 +1054,7 @@
           </div>
         `;
       }
+      updateEditModeUi();
     }
 
     function onCustomerNameInput() {
@@ -1029,12 +1108,16 @@
         document.getElementById("partyName").focus();
         return;
       }
+      const billInputVal = document.getElementById("billNo").value;
+      const billNumParsed = billInputVal === "" ? 0 : Number(billInputVal);
+      const isEditingBill = getExistingBillRows(billNumParsed).length > 0;
       const cfg = getConfig();
-      showToast("Saving sale & posting Auto JV...");
+      showToast(isEditingBill ? "Updating bill & Auto JV in place..." : "Saving sale & posting Auto JV...");
       const payload = {
         action: "add_sale",
         pin: cfg.pin,
-        bill_no: Number(document.getElementById("billNo").value) || 0,
+        bill_no: billNumParsed,
+        original_rows: loadedOriginalRows,
         sold_date: document.getElementById("soldDate").value,
         settle_date: document.getElementById("settleDate").value,
         payment_mode: currentPaymentMode,
@@ -1066,9 +1149,16 @@
         return;
       }
       const acctInfo = out.debit_account ? ` → ${out.debit_account}` : "";
-      showToast(`Saved Bill #${out.bill_no}${out.jv_no ? " & Auto JV-" + out.jv_no : ""}${acctInfo}`);
+      const verb = out.updated ? "Updated" : "Saved";
+      showToast(`${verb} Bill #${out.bill_no}${out.jv_no ? " & Auto JV-" + out.jv_no : ""}${acctInfo}`);
+      document.getElementById("billNo").value = out.bill_no;
+      loadedOriginalRows = Array.from({ length: Number(out.count) || 1 }, (_, idx) => (Number(out.start_row) || 2) + idx);
       await loadSales();
-      if (andPrint) window.print();
+      if (andPrint) {
+        window.print();
+      } else if (!out.updated) {
+        resetForm();
+      }
     }
 
     function onPlatformChange() {
@@ -1084,6 +1174,7 @@
 
     function resetForm() {
       const maxBill = allSales.reduce((m, s) => Math.max(m, Number(s.bill_no) || 0), 0);
+      loadedOriginalRows = [];
       document.getElementById("billNo").value = maxBill + 1;
       document.getElementById("custName").value = "";
       document.getElementById("custMobile").value = "";

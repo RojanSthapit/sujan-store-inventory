@@ -4,7 +4,8 @@
  *               add_journal, delete_journal), Auto JV generation inside add_sale + sync_sold_jvs,
  *               Cash / Bank / Receivable (with Party Details in Sold Cols R:S -> Cash in Hand,
  *               Bank Account, Accounts Receivable — Party), included SettleDate (Col Q),
- *               and fixed add_sale Profit formula (=H-F*D) for multi-quantity sales.
+ *               fixed add_sale Profit formula (=H-F*D) for multi-quantity sales, and made
+ *               add_sale/update_sale update existing Sold & Journal rows in place (no duplicates).
  */
 const INV_ACCESS_PIN = "";
 const INV_SHEET_NAME = "Sheet1";
@@ -175,13 +176,44 @@ function invBuildAutoSaleLines_(jvNo, dateVal, refLabel, partyName, partyDetails
   return rows;
 }
 
-function invAppendSaleAutoJv_(jSheet, refLabel, soldDateVal, paymentMode, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp) {
+function invUpsertSaleAutoJv_(jSheet, refLabel, soldDateVal, paymentMode, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp) {
   const createdAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+  const lastRow = jSheet.getLastRow();
+  let existingRowNums = [];
+  let existingJvNo = 0;
+
+  if (lastRow >= 2 && refLabel) {
+    const vals = jSheet.getRange(2, 1, lastRow - 1, 8).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][7] || "").trim() === refLabel) {
+        if (!existingJvNo) existingJvNo = Number(vals[i][0]) || 0;
+        existingRowNums.push(i + 2);
+      }
+    }
+  }
+
+  if (existingRowNums.length > 0) {
+    const firstJvRow = existingRowNums[0];
+    const posFallback = invFindNextJournalRow_(jSheet);
+    const jvNoToUse = existingJvNo || posFallback.nextJvNo;
+    for (let i = existingRowNums.length - 1; i >= 0; i--) {
+      jSheet.deleteRow(existingRowNums[i]);
+    }
+    const newRows = invBuildAutoSaleLines_(jvNoToUse, soldDateVal, refLabel, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp, createdAt);
+    if (newRows.length > 0) {
+      if (firstJvRow <= jSheet.getLastRow()) {
+        jSheet.insertRowsBefore(firstJvRow, newRows.length);
+      }
+      jSheet.getRange(firstJvRow, 1, newRows.length, 10).setValues(newRows);
+    }
+    return { jvNo: newRows.length > 0 ? jvNoToUse : 0, updated: true };
+  }
+
   const pos = invFindNextJournalRow_(jSheet);
   const rows = invBuildAutoSaleLines_(pos.nextJvNo, soldDateVal, refLabel, partyName, partyDetailsStr, settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp, createdAt);
-  if (!rows.length) return 0;
+  if (!rows.length) return { jvNo: 0, updated: false };
   jSheet.getRange(pos.startRow, 1, rows.length, 10).setValues(rows);
-  return pos.nextJvNo;
+  return { jvNo: pos.nextJvNo, updated: false };
 }
 
 function invReadJournals_() {
@@ -451,25 +483,40 @@ function doPost(e) {
     return invJsonOut_({ ok: true, deleted_row: row });
   }
 
-  if (action === "add_sale") {
+  if (action === "add_sale" || action === "update_sale") {
     const soldSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(INV_SOLD_SHEET_NAME);
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (!items.length) return invJsonOut_({ ok: false, error: "No items" });
+
     const lastRow = Math.max(1, soldSheet.getLastRow());
-    const colB = lastRow > 1 ? soldSheet.getRange(2, 2, lastRow - 1, 1).getValues() : [];
-    const colA = lastRow > 1 ? soldSheet.getRange(2, 1, lastRow - 1, 1).getValues() : [];
+    const abcVals = lastRow > 1 ? soldSheet.getRange(2, 1, lastRow - 1, 3).getValues() : [];
     let targetRow = 2;
     let maxBill = 0;
-    for (let i = 0; i < colB.length; i++) {
-      if (String(colB[i][0] || "").trim()) {
+    for (let i = 0; i < abcVals.length; i++) {
+      if (String(abcVals[i][1] || "").trim() || String(abcVals[i][2] || "").trim()) {
         targetRow = i + 3;
-        const b = Number(colA[i][0]);
+        const b = Number(abcVals[i][0]);
         if (!isNaN(b) && b > maxBill) maxBill = b;
       }
     }
 
-    const items = Array.isArray(payload.items) ? payload.items : [];
-    if (!items.length) return invJsonOut_({ ok: false, error: "No items" });
+    const origRowsInput = Array.isArray(payload.original_rows)
+      ? Array.from(new Set(payload.original_rows.map(r => Number(r)).filter(r => r >= 2 && r <= lastRow))).sort((a, b) => a - b)
+      : [];
+    const hasBillZeroOrig = payload.bill_no !== undefined && payload.bill_no !== null && payload.bill_no !== "" && Number(payload.bill_no) === 0 && origRowsInput.length > 0;
+    const billNo = hasBillZeroOrig ? 0 : (Number(payload.bill_no) || (maxBill + 1));
 
-    const billNo = Number(payload.bill_no) || (maxBill + 1);
+    let existingSoldRows = [];
+    if (billNo > 0) {
+      for (let i = 0; i < abcVals.length; i++) {
+        if (Number(abcVals[i][0]) === billNo && (String(abcVals[i][1] || "").trim() || String(abcVals[i][2] || "").trim())) {
+          existingSoldRows.push(i + 2);
+        }
+      }
+    } else if (origRowsInput.length > 0) {
+      existingSoldRows = origRowsInput;
+    }
+
     const soldDate = payload.sold_date ? new Date(payload.sold_date + "T00:00:00") : new Date();
     const settleDateStr = String(payload.settle_date || "").trim();
     const settleDateVal = settleDateStr ? new Date(settleDateStr + "T00:00:00") : "";
@@ -497,13 +544,26 @@ function doPost(e) {
     ].filter(Boolean);
     const partyDetailsStr = detailParts.join(" | ");
 
+    let isUpdate = false;
+    let writeStartRow = targetRow;
+    if (existingSoldRows.length > 0) {
+      isUpdate = true;
+      writeStartRow = existingSoldRows[0];
+      for (let i = existingSoldRows.length - 1; i >= 0; i--) {
+        soldSheet.deleteRow(existingSoldRows[i]);
+      }
+      if (writeStartRow <= soldSheet.getLastRow()) {
+        soldSheet.insertRowsBefore(writeStartRow, items.length);
+      }
+    }
+
     let totalSp = 0;
     let totalCp = 0;
     const itemSummaries = [];
 
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      const r = targetRow + i;
+      const r = writeStartRow + i;
       const code = String(it.code || "").trim();
       const name = String(it.name || "").trim();
       const qty = Number(it.qty) || 1;
@@ -539,14 +599,14 @@ function doPost(e) {
     }
 
     const jSheet = invGetOrCreateJournalSheet_();
-    const refLabel = billNo > 0 ? ("Bill #" + billNo) : ("Sold Row #" + targetRow);
+    const refLabel = billNo > 0 ? ("Bill #" + billNo) : ("Sold Row #" + writeStartRow);
     const cashSp = paymentMode === "Cash" ? totalSp : 0;
     const bankSp = paymentMode === "Bank" ? totalSp : 0;
     const receivableSp = paymentMode === "Receivable" ? totalSp : 0;
     const debitAcctUsed = paymentMode === "Cash"
       ? "Cash in Hand"
       : (paymentMode === "Bank" ? "Bank Account" : ("Accounts Receivable — " + partyName));
-    const createdJvNo = invAppendSaleAutoJv_(
+    const jvRes = invUpsertSaleAutoJv_(
       jSheet, refLabel, soldDate, paymentMode, partyName, partyDetailsStr,
       settleDateStr, platform, custName, itemSummaries, cashSp, bankSp, receivableSp, totalCp
     );
@@ -554,10 +614,11 @@ function doPost(e) {
     return invJsonOut_({
       ok: true,
       bill_no: billNo,
-      jv_no: createdJvNo,
+      jv_no: jvRes.jvNo,
+      updated: isUpdate,
       payment_mode: paymentMode,
       debit_account: debitAcctUsed,
-      start_row: targetRow,
+      start_row: writeStartRow,
       count: items.length,
     });
   }
