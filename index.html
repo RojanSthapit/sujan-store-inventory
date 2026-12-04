@@ -187,44 +187,147 @@
       pointer-events: none !important;
       cursor: not-allowed !important;
     }
+
+    .title-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .mobile-only-btns { display: none; }
+    .header-nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .search-row { display: contents; }
+    .more-controls { display: contents; }
+
+    @media (max-width: 768px) {
+      html, body { max-width: 100%; overflow-x: hidden; }
+      header { position: static; padding: 10px 12px; }
+      .header-top { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 8px; }
+      .title-wrap h1 { font-size: 16.5px; }
+      .title-wrap p { font-size: 11.5px; }
+      .mobile-only-btns { display: flex; gap: 6px; flex-shrink: 0; }
+      .mobile-only-btns button { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+
+      .header-nav {
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        gap: 6px;
+        padding-bottom: 2px;
+      }
+      .header-nav .pill-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+        padding: 6px 10px;
+        font-size: 12px;
+      }
+
+      .controls { gap: 8px; }
+      .search-row {
+        display: grid;
+        grid-template-columns: 1.35fr 1fr;
+        gap: 6px;
+        width: 100%;
+      }
+      input[type="text"]#search, #groupFilter {
+        width: 100%;
+        min-width: 0;
+        max-width: none;
+        font-size: 16px;
+        padding: 7px 10px;
+      }
+
+      #statusFilters {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        width: 100%;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 2px;
+      }
+      #statusFilters .pill-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+        padding: 6px 10px;
+        font-size: 12px;
+      }
+
+      .more-controls { display: none; }
+      .more-controls.open {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--border);
+        width: 100%;
+      }
+      .more-controls .stats { width: 100%; gap: 6px; }
+      .more-controls .stat-pill { font-size: 11px; padding: 4px 9px; }
+
+      main { padding: 10px 10px 36px; }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .card { border-radius: 11px; }
+      .card-body { padding: 9px 10px; gap: 6px; }
+      .meta-row { font-size: 11px; }
+      .pdt-name { font-size: 13.5px; }
+      .price-row { font-size: 11px; flex-wrap: wrap; gap: 4px 8px; }
+      .actions { gap: 6px; padding-top: 4px; }
+      .btn-avail, .btn-unavail { padding: 6px 4px; font-size: 11px; }
+      .btn-hl { padding: 5px 6px; font-size: 11px; margin-top: 4px; }
+      .drive-row { flex-wrap: wrap; gap: 4px; font-size: 11px; }
+      .badge-top, .badge-status { font-size: 10px; padding: 3px 6px; }
+
+      .modal-backdrop { padding: 10px; }
+      .modal-box { padding: 16px; max-height: 90vh; overflow-y: auto; }
+      .modal-box input, .modal-box select { font-size: 16px; }
+      .lightbox-img-wrap { height: 48vh; }
+      .lightbox-foot { padding: 10px 12px; gap: 8px; }
+    }
+    @media (max-width: 340px) {
+      .grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="header-top">
-      <div class="title-wrap">
-        <h1>New Sujan Store — Inventory Manager</h1>
-        <p id="connStatus">Not connected to Google Sheet</p>
+      <div class="title-bar">
+        <div class="title-wrap">
+          <h1>New Sujan Store — Inventory Manager</h1>
+          <p id="connStatus">Not connected to Google Sheet</p>
+        </div>
+        <div class="mobile-only-btns">
+          <button class="primary-btn needs-sheet" style="background:var(--green); border-color:var(--green);" onclick="openProductModal()">+ Add</button>
+          <button class="pill-btn" id="mobileToolsBtn" onclick="toggleMobileTools()">⚙ Filters &amp; Tools ▾</button>
+        </div>
       </div>
-      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-        <a class="pill-btn needs-sheet" href="https://drive.google.com/drive/folders/1-4hk_FmRbfv6MCCA2LWbcdBhT7dkduq8" target="_blank" rel="noopener" style="text-decoration:none; background:#eff6ff; border-color:#93c5fd; color:#1d4ed8;">📁 Drive Folder</a>
-        <a class="pill-btn needs-sheet" href="https://docs.google.com/spreadsheets/d/1Oghzph9BTPKGlJ-YbD9wvcZWHJtdoj4fU5Rlc9QTsio/edit?gid=0#gid=0" target="_blank" rel="noopener" style="text-decoration:none; background:#ecfdf5; border-color:#86efac; color:#15803d;">📊 Open Sheet</a>
-        <a class="pill-btn needs-sheet" href="https://sujanstore.com.np/" target="_blank" rel="noopener" style="text-decoration:none; background:#fdf2f8; border-color:#f9a8d4; color:#9d174d;">🌐 Live Catalog</a>
+      <div class="header-nav">
         <a class="pill-btn needs-sheet" href="sales.html" style="text-decoration:none; background:#fef3c7; border-color:#f59e0b; color:#92400e;">🧾 Sales &amp; Bill</a>
         <a class="pill-btn needs-sheet" href="reports.html" style="text-decoration:none; background:#ede9fe; border-color:#a78bfa; color:#5b21b6;">📊 Reports</a>
-        <div class="stats" id="stats"></div>
+        <a class="pill-btn needs-sheet" href="https://sujanstore.com.np/" target="_blank" rel="noopener" style="text-decoration:none; background:#fdf2f8; border-color:#f9a8d4; color:#9d174d;">🌐 Live Catalog</a>
+        <a class="pill-btn needs-sheet" href="https://docs.google.com/spreadsheets/d/1Oghzph9BTPKGlJ-YbD9wvcZWHJtdoj4fU5Rlc9QTsio/edit?gid=0#gid=0" target="_blank" rel="noopener" style="text-decoration:none; background:#ecfdf5; border-color:#86efac; color:#15803d;">📊 Open Sheet</a>
+        <a class="pill-btn needs-sheet" href="https://drive.google.com/drive/folders/1-4hk_FmRbfv6MCCA2LWbcdBhT7dkduq8" target="_blank" rel="noopener" style="text-decoration:none; background:#eff6ff; border-color:#93c5fd; color:#1d4ed8;">📁 Drive Folder</a>
       </div>
     </div>
     <div class="controls">
-      <input type="text" id="search" class="needs-sheet" placeholder="Search Pdt Code or Product Name..." />
-      <select id="groupFilter" class="needs-sheet"><option value="">All Groups</option></select>
+      <div class="search-row">
+        <input type="text" id="search" class="needs-sheet" placeholder="Search Pdt Code or Product Name..." />
+        <select id="groupFilter" class="needs-sheet"><option value="">All Groups</option></select>
+      </div>
       <div class="filter-group" id="statusFilters">
         <button class="pill-btn active needs-sheet" data-status="all">All</button>
         <button class="pill-btn needs-sheet" data-status="Available">Available</button>
         <button class="pill-btn needs-sheet" data-status="Not Available">Not Available</button>
         <button class="pill-btn needs-sheet" data-status="unmarked">Unmarked</button>
       </div>
-      <div class="filter-group" id="driveFilters">
-        <button class="pill-btn active needs-sheet" data-drive="all">All Drive</button>
-        <button class="pill-btn needs-sheet" data-drive="yes">In Drive</button>
-        <button class="pill-btn needs-sheet" data-drive="no">Not in Drive</button>
-        <button class="pill-btn needs-sheet" data-drive="highlight">★ Highlighted</button>
+      <div class="more-controls" id="moreControls">
+        <div class="stats" id="stats"></div>
+        <div class="filter-group" id="driveFilters">
+          <button class="pill-btn active needs-sheet" data-drive="all">All Drive</button>
+          <button class="pill-btn needs-sheet" data-drive="yes">In Drive</button>
+          <button class="pill-btn needs-sheet" data-drive="no">Not in Drive</button>
+          <button class="pill-btn needs-sheet" data-drive="highlight">★ Highlighted</button>
+        </div>
+        <button class="primary-btn needs-sheet" style="background:var(--green); border-color:var(--green);" onclick="openProductModal()">+ Add Product</button>
+        <button class="pill-btn needs-sheet" onclick="syncDriveImages()">☁ Sync Drive</button>
+        <button class="primary-btn needs-sheet" onclick="loadProducts()">↻ Refresh</button>
+        <button class="pill-btn" id="setupBtn" onclick="openSetup()">⚙ Setup</button>
+        <button class="pill-btn needs-sheet" onclick="resetSetup()">↺ Reset Setup</button>
       </div>
-      <button class="primary-btn needs-sheet" style="background:var(--green); border-color:var(--green);" onclick="openProductModal()">+ Add Product</button>
-      <button class="pill-btn needs-sheet" onclick="syncDriveImages()">☁ Sync Drive</button>
-      <button class="primary-btn needs-sheet" onclick="loadProducts()">↻ Refresh</button>
-      <button class="pill-btn" id="setupBtn" onclick="openSetup()">⚙ Setup</button>
-      <button class="pill-btn needs-sheet" onclick="resetSetup()">↺ Reset Setup</button>
     </div>
   </header>
 
@@ -375,6 +478,13 @@
         document.getElementById("connStatus").textContent = "Not connected — Click ⚙ Setup to connect Google Sheet";
         document.getElementById("grid").innerHTML = "<p>Google Sheet link is not set up. Please click <strong>⚙ Setup</strong> to connect.</p>";
       }
+    }
+
+    function toggleMobileTools() {
+      const box = document.getElementById("moreControls");
+      const btn = document.getElementById("mobileToolsBtn");
+      const open = box.classList.toggle("open");
+      btn.textContent = open ? "⚙ Hide Tools ▴" : "⚙ Filters & Tools ▾";
     }
 
     function openSetup() {

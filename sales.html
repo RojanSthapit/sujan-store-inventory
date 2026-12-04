@@ -349,7 +349,7 @@
     @media screen {
       html, body { max-width: 100%; overflow-x: hidden; }
     }
-    @media screen and (max-width: 680px) {
+    @media screen and (max-width: 768px) {
       header.topbar { position: static; padding: 10px 12px; gap: 8px; }
       .nav-tabs {
         flex-wrap: nowrap;
@@ -423,6 +423,9 @@
       .inv-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
       .inv-footer { flex-direction: column; align-items: center; gap: 14px; }
       .qr-group { justify-content: center; flex-wrap: wrap; }
+      .modal-backdrop { padding: 10px; }
+      .modal-box { padding: 16px; max-height: 90vh; overflow-y: auto; }
+      .modal-box input { font-size: 16px; }
     }
     @media screen and (max-width: 400px) {
       .grid-4 { grid-template-columns: 1fr; }
