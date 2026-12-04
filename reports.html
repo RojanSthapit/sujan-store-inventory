@@ -73,7 +73,25 @@
     .btn.gold { background: #b45309; border-color: #b45309; color: #fff; }
     .btn.danger { background: #fff; border-color: #fca5a5; color: var(--red); padding: 4px 9px; font-size: 12px; }
     .btn.danger:hover { background: var(--red-bg); }
+    .btn.edit-sm { border-color: #93c5fd; color: #1d4ed8; background: #eff6ff; padding: 4px 9px; font-size: 12px; }
+    .btn.edit-sm:hover { background: #dbeafe; }
     .btn.sm { padding: 5px 10px; font-size: 12px; }
+    .jv-edit-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: #eff6ff;
+      border: 1.5px solid #93c5fd;
+      color: #1e40af;
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin-bottom: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .jv-edit-banner.open { display: flex; }
 
     .container {
       max-width: 1440px;
@@ -489,10 +507,14 @@
       <div class="panel">
         <div class="panel-head">
           <div>
-            <h2>📝 Post Journal Voucher (Saves to Google Sheet <code>Journal</code> Tab)</h2>
+            <h2 id="jvFormTitle">📝 Post Journal Voucher (Saves to Google Sheet <code>Journal</code> Tab)</h2>
             <div class="muted" id="jvPayableHint">Use templates below to pay Cost Payable (CP), settle receivables, record expenses, or enter any multi-line JV.</div>
           </div>
           <button class="btn sm" onclick="resetJvForm()">↺ Clear Form</button>
+        </div>
+        <div class="jv-edit-banner" id="jvEditBanner">
+          <span id="jvEditBannerText">✏️ Editing existing voucher</span>
+          <button class="btn sm" onclick="resetJvForm()">➕ Cancel / New JV</button>
         </div>
 
         <div class="templates-bar">
@@ -507,7 +529,7 @@
         <div class="grid-4">
           <div class="field">
             <label>JV No</label>
-            <input type="number" id="jvNo" min="1" />
+            <input type="number" id="jvNo" min="1" oninput="onJvNoInput()" />
           </div>
           <div class="field">
             <label>Voucher Date</label>
@@ -591,7 +613,7 @@
                 <th>Narration &amp; Ref</th>
                 <th>Account Lines (Dr / Cr)</th>
                 <th class="num" style="width:115px;">Amount (Rs.)</th>
-                <th style="width:80px;">Action</th>
+                <th style="width:145px;">Action</th>
               </tr>
             </thead>
             <tbody id="jvHistoryBody">
@@ -748,6 +770,7 @@
     let allJournals = [];
     let lastFilteredJournals = [];
     let nextJvNo = 1;
+    let editingJvNo = null;
     let jvDraftLines = [];
     let lastTrialRows = [];
     let lastLedgerMap = {};
@@ -1233,13 +1256,19 @@
       openArTotal = openArParties.reduce((s, x) => s + x.amt, 0);
       lastUnsettledSp = openArTotal;
 
-      let manIncome = 0, manExpense = 0;
+      let totIncome = 0, totExpense = 0, manIncome = 0, manExpense = 0;
       list.forEach(a => {
-        if (a.group === "Income") manIncome += (a.manCr - a.manDr);
-        if (a.group === "Expense") manExpense += (a.manDr - a.manCr);
+        if (a.group === "Income") {
+          totIncome += (a.autoCr + a.manCr) - (a.autoDr + a.manDr);
+          manIncome += (a.manCr - a.manDr);
+        }
+        if (a.group === "Expense") {
+          totExpense += (a.autoDr + a.manDr) - (a.autoCr + a.manCr);
+          manExpense += (a.manDr - a.manCr);
+        }
       });
       const manNetProfitEffect = manIncome - manExpense;
-      const netProfit = autoProfit + manNetProfitEffect;
+      const netProfit = totIncome - totExpense;
 
       document.getElementById("kpiSp").textContent = fmtRs(totSp);
       document.getElementById("kpiSpSub").textContent =
@@ -1333,10 +1362,14 @@
         body.innerHTML = items.map(it => {
           running += (it.dr - it.cr);
           const balTxt = `${fmtNum(Math.abs(running))} ${running >= 0 ? "Dr" : "Cr"}`;
+          const jvMatch = String(it.source || "").match(/^JV-(.+)$/);
+          const srcHtml = jvMatch
+            ? `<button class="acct-link" onclick="closeLedgerModal(); editJournalVoucher('${escHtml(jvMatch[1]).replace(/'/g, "&#39;")}')" title="Edit this JV">${escHtml(it.source)}</button>`
+            : `<strong>${escHtml(it.source)}</strong>`;
           return `
             <tr>
               <td>${escHtml(it.date)}</td>
-              <td><strong>${escHtml(it.source)}</strong></td>
+              <td>${srcHtml}</td>
               <td>${escHtml(it.desc)}</td>
               <td class="num">${it.dr ? fmtNum(it.dr) : "—"}</td>
               <td class="num">${it.cr ? fmtNum(it.cr) : "—"}</td>
@@ -1361,7 +1394,76 @@
       document.getElementById("jvDate").value = `${y}-${m}-${d}`;
     }
 
+    function getExistingJvLines(jvNo) {
+      const targetStr = String(jvNo || "").trim();
+      if (!targetStr) return [];
+      const targetNum = Number(targetStr);
+      return allJournals.filter(j =>
+        (targetNum > 0 && Number(j.jv_no) === targetNum) || String(j.jv_no || "").trim() === targetStr
+      );
+    }
+
+    function updateJvEditModeUi() {
+      const curJv = document.getElementById("jvNo").value.trim();
+      const existing = editingJvNo !== null ? getExistingJvLines(editingJvNo) : (curJv ? getExistingJvLines(curJv) : []);
+      const isEdit = existing.length > 0;
+      const banner = document.getElementById("jvEditBanner");
+      const titleEl = document.getElementById("jvFormTitle");
+      const postBtn = document.getElementById("postJvBtn");
+      if (isEdit) {
+        const jvLbl = `JV-${editingJvNo !== null ? editingJvNo : curJv}`;
+        const isAuto = existing.some(isAutoSaleJv);
+        const kindTxt = isAuto ? "AUTO Sale JV" : "MANUAL JV";
+        banner.classList.add("open");
+        document.getElementById("jvEditBannerText").textContent =
+          `✏️ Editing ${jvLbl} (${kindTxt}) — Modify accounts or amounts and click "💾 Update ${jvLbl}" to save in place without creating duplicates.`;
+        titleEl.innerHTML = `✏️ Edit Journal Voucher <code>${escHtml(jvLbl)}</code> (${kindTxt})`;
+        postBtn.textContent = `💾 Update ${jvLbl}`;
+      } else {
+        banner.classList.remove("open");
+        titleEl.innerHTML = `📝 Post Journal Voucher (Saves to Google Sheet <code>Journal</code> Tab)`;
+        postBtn.textContent = "💾 Post Journal Voucher";
+      }
+    }
+
+    function onJvNoInput() {
+      editingJvNo = null;
+      updateJvEditModeUi();
+    }
+
+    function editJournalVoucher(jvNo) {
+      const matched = getExistingJvLines(jvNo);
+      if (!matched.length) {
+        showToast(`JV-${jvNo} not found`);
+        return;
+      }
+      switchSubTab("journal");
+      editingJvNo = Number(jvNo) || jvNo;
+      const first = matched[0];
+      document.getElementById("jvNo").value = first.jv_no;
+      document.getElementById("jvDate").value = normalizeDateStr(first.date) || "";
+      document.getElementById("jvRef").value = first.ref_no || "";
+      document.getElementById("jvNarration").value = first.narration || "";
+      jvDraftLines = matched.map(l => ({
+        account: l.account || "",
+        account_type: getAccountGroup(l.account, l.account_type),
+        debit: Number(l.debit) > 0 ? Number(l.debit) : "",
+        credit: Number(l.credit) > 0 ? Number(l.credit) : "",
+        remarks: l.remarks || "",
+      }));
+      if (jvDraftLines.length < 2) {
+        while (jvDraftLines.length < 2) {
+          jvDraftLines.push({ account: "", account_type: "Expense", debit: "", credit: "", remarks: "" });
+        }
+      }
+      renderJvLines();
+      updateJvEditModeUi();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      showToast(`Loaded JV-${jvNo} for editing`);
+    }
+
     function resetJvForm() {
+      editingJvNo = null;
       document.getElementById("jvNo").value = nextJvNo;
       initJvDateToday();
       document.getElementById("jvRef").value = "";
@@ -1371,9 +1473,11 @@
         { account: "", account_type: "Asset", debit: "", credit: "", remarks: "" },
       ];
       renderJvLines();
+      updateJvEditModeUi();
     }
 
     function applyJvTemplate(tpl) {
+      editingJvNo = null;
       document.getElementById("jvNo").value = nextJvNo;
       if (!document.getElementById("jvDate").value) initJvDateToday();
       if (tpl === "pay_cp_cash" || tpl === "pay_cp_bank") {
@@ -1410,6 +1514,7 @@
         return;
       }
       renderJvLines();
+      updateJvEditModeUi();
     }
 
     function addJvLine() {
@@ -1533,13 +1638,15 @@
       const payload = {
         action: "add_journal",
         jv_no: Number(document.getElementById("jvNo").value) || nextJvNo,
+        original_jv_no: editingJvNo,
         date: document.getElementById("jvDate").value,
         ref_no: document.getElementById("jvRef").value.trim(),
         narration: document.getElementById("jvNarration").value.trim(),
         lines: cleanLines,
       };
+      const isEditing = editingJvNo !== null || getExistingJvLines(payload.jv_no).length > 0;
       btn.disabled = true;
-      btn.textContent = "Posting...";
+      btn.textContent = isEditing ? "Updating..." : "Posting...";
       try {
         const out = await postUpdate(payload);
         if (!out.ok) {
@@ -1548,16 +1655,16 @@
             openRedeployGuide();
           }
           btn.disabled = false;
-          btn.textContent = "💾 Post Journal Voucher";
+          updateJvEditModeUi();
           return;
         }
-        showToast(`Saved JV-${out.jv_no} (${out.count} lines) to Google Sheet!`);
+        showToast(`${out.updated ? "Updated" : "Saved"} JV-${out.jv_no} (${out.count} lines) in Google Sheet!`);
         await loadReportData();
         resetJvForm();
       } catch (err) {
         showToast("Error: " + err.message);
       } finally {
-        btn.textContent = "💾 Post Journal Voucher";
+        updateJvEditModeUi();
         updateJvTotals();
       }
     }
@@ -1635,7 +1742,10 @@
             </td>
             <td>${linesHtml}</td>
             <td class="num"><strong>${fmtNum(g.totalDr)}</strong></td>
-            <td><button class="btn danger" onclick="deleteJournalVoucher('${escHtml(g.jv_no)}')">🗑 Delete</button></td>
+            <td style="white-space:nowrap;">
+              <button class="btn edit-sm" onclick="editJournalVoucher('${escHtml(g.jv_no)}')" title="Edit this voucher in place">✏️ Edit</button>
+              <button class="btn danger" onclick="deleteJournalVoucher('${escHtml(g.jv_no)}')" title="Delete voucher">🗑 Delete</button>
+            </td>
           </tr>
         `;
       }).join("");

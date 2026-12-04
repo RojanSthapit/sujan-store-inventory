@@ -5,7 +5,7 @@
  *               Cash / Bank / Receivable (with Party Details in Sold Cols R:S -> Cash in Hand,
  *               Bank Account, Accounts Receivable — Party), included SettleDate (Col Q),
  *               fixed add_sale Profit formula (=H-F*D) for multi-quantity sales, and made
- *               add_sale/update_sale update existing Sold & Journal rows in place (no duplicates).
+ *               add_sale/update_sale and add_journal/update_journal edit existing rows in place.
  */
 const INV_ACCESS_PIN = "";
 const INV_SHEET_NAME = "Sheet1";
@@ -727,7 +727,7 @@ function doPost(e) {
     return invJsonOut_({ ok: true, created_jvs: nextJv - pos.nextJvNo, created_rows: batchRows.length });
   }
 
-  if (action === "add_journal") {
+  if (action === "add_journal" || action === "update_journal") {
     const jSheet = invGetOrCreateJournalSheet_();
     const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
     const validLines = [];
@@ -762,25 +762,42 @@ function doPost(e) {
       return invJsonOut_({ ok: false, error: "Journal voucher is not balanced (Total Debit must equal Total Credit)" });
     }
 
+    const editTargetJv = Number(payload.original_jv_no) || Number(payload.jv_no) || 0;
     const lastRow = Math.max(1, jSheet.getLastRow());
     const colA = lastRow > 1 ? jSheet.getRange(2, 1, lastRow - 1, 1).getValues() : [];
     const colC = lastRow > 1 ? jSheet.getRange(2, 3, lastRow - 1, 1).getValues() : [];
     let startRow = 2;
     let maxJv = 0;
+    const existingRowNums = [];
     for (let i = 0; i < colA.length; i++) {
       const hasVal = String(colA[i][0] || "").trim() || String(colC[i][0] || "").trim();
       if (hasVal) {
         startRow = i + 3;
         const jNum = Number(colA[i][0]);
         if (!isNaN(jNum) && jNum > maxJv) maxJv = jNum;
+        if (editTargetJv > 0 && jNum === editTargetJv) {
+          existingRowNums.push(i + 2);
+        }
       }
     }
 
-    const jvNo = Number(payload.jv_no) || (maxJv + 1);
     const jvDate = payload.date ? new Date(String(payload.date) + "T00:00:00") : new Date();
     const narration = String(payload.narration || "").trim();
     const refNo = String(payload.ref_no || "").trim();
     const createdAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm");
+
+    let isUpdate = false;
+    let writeStartRow = startRow;
+    let jvNo = Number(payload.jv_no) || (maxJv + 1);
+
+    if (existingRowNums.length > 0) {
+      isUpdate = true;
+      writeStartRow = existingRowNums[0];
+      jvNo = Number(payload.jv_no) || editTargetJv;
+      for (let i = existingRowNums.length - 1; i >= 0; i--) {
+        jSheet.deleteRow(existingRowNums[i]);
+      }
+    }
 
     const rows = validLines.map(ln => [
       jvNo,
@@ -795,8 +812,12 @@ function doPost(e) {
       createdAt,
     ]);
 
-    jSheet.getRange(startRow, 1, rows.length, 10).setValues(rows);
-    return invJsonOut_({ ok: true, jv_no: jvNo, start_row: startRow, count: rows.length });
+    if (isUpdate && writeStartRow <= jSheet.getLastRow()) {
+      jSheet.insertRowsBefore(writeStartRow, rows.length);
+    }
+
+    jSheet.getRange(writeStartRow, 1, rows.length, 10).setValues(rows);
+    return invJsonOut_({ ok: true, jv_no: jvNo, updated: isUpdate, start_row: writeStartRow, count: rows.length });
   }
 
   if (action === "delete_journal") {
